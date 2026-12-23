@@ -50,6 +50,8 @@ class ReplicationTask(Base):
     chunk_id = Column(String(128), nullable=False)
     source_node = Column(String(128), nullable=False)
     target_node = Column(String(128), nullable=False)
+    replace_node = Column(String(128), nullable=True)
+    expected_hash = Column(String(64), nullable=True)
     status = Column(String(16), nullable=False, default="PENDING")
     attempts = Column(Integer, nullable=False, default=0)
     last_error = Column(Text, nullable=True)

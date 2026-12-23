@@ -165,3 +165,29 @@
    - **ج:** عشان منكشفش إن الـ `file_id` ده موجود أصلاً لمستخدم تاني (anti-enumeration).
 3. **س: إيه اللي يحصل لو نسخة من chunk باظت وقت التحميل؟**
    - **ج:** `Metadata` بيتحقق من SHA-256 لكل chunk وقت الـ download؛ لو فشل أو الـ node وقعت، بينقل تلقائيًا للنسخة التانية في `chunk_locations`.
+
+---
+
+## T7 — خدمة النسخ المتماثل: التعافي وفحص السلامة (Replication Recovery & Integrity)
+
+### إيه اللي اتبنى؟
+- أضفنا `replace_node` و `expected_hash` في جدول `replication_tasks`.
+- `POST /replication/node-down`:
+  - يستعلم من `Metadata` عن كل الـ chunks المتأثرة على الـ node اللي وقعت (`GET /internal/nodes/{id}/chunks`).
+  - لكل chunk، يلاقي نسخة ناجية على node تانية `UP`، ويختار node هدف جديدة بأقل حمل (مع virtual load tracking داخل الدفعة عشان التوزيع يفضل متوازن).
+  - بيضيف task في `replication_tasks` بشكل **idempotent** (لو فيه task شغالة أو `PENDING` لنفس `(chunk_id, target_node)` مبيكررهاش).
+- **Persistent Background Worker** (`process_pending_tasks`):
+  - بيستخدم `FOR UPDATE SKIP LOCKED` على Postgres عشان 2 replicas مينفذوش نفس الـ task مرتين.
+  - ينسخ الـ chunk من الـ `source_node` للـ `target_node` مع التحقق من SHA-256.
+  - بعد النجاح، يحدّث `Metadata` (`PUT /chunks/{id}/replicas`) عشان يضيف `target_node` ويشيل `replace_node`.
+  - لو حصل خطأ، يعيد المحاولة لحد `TASK_MAX_ATTEMPTS` وبعدها يعلّمها `FAILED` مع `last_error`.
+- `POST /integrity/check`:
+  - يفحص كل الـ chunks للملفات الـ `AVAILABLE` على كل الـ replicas، يكتشف النسخ الناقصة أو التالفة (corrupt SHA-256)، ولو `auto_repair=true` ينشئ tasks إصلاح تلقائيًا.
+
+### أسئلة مناقشة متوقعة وإجاباتها
+1. **س: ليه التحديث في `Metadata` بيحصل بعد ما النسخ للـ `target_node` ينجح، مش قبله؟**
+   - **ج:** عشان لو النسخ فشل في النص، الميتاداتا متبقاش بتشير لـ node مفيهاش الملف، والنظام يفضل عارف الحالة الحقيقية لحد ما إعادة المحاولة تنجح.
+2. **س: إزاي بتضمنوا إن لو `Node Registry` بعت إشعار `node-down` مرتين، ميتعملش نسخ مضاعفة؟**
+   - **ج:** `_enqueue_task_idempotent` بتتأكد إن مفيش task `PENDING` أو `IN_PROGRESS` لنفس `(chunk_id, target_node)` قبل ما تضيف صف جديد.
+3. **س: إيه الفرق بين Failure Detection و Integrity Check؟**
+   - **ج:** Failure Detection بيكتشف إن node كاملة وقفت (missed heartbeats). Integrity Check بيكتشف bit rot أو تلف صامت في ملفات chunk جوه node لسه `UP` وشغالة.
