@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: node-registry
+  namespace: cse474-dfs
+  labels:
+    app: node-registry
+spec:
+  type: ClusterIP
+  selector:
+    app: node-registry
+  ports:
+    - name: http
+      port: 8003
+      targetPort: 8003

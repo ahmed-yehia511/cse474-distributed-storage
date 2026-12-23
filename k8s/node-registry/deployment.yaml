@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: node-registry
+  namespace: cse474-dfs
+  labels:
+    app: node-registry
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: node-registry
+  template:
+    metadata:
+      labels:
+        app: node-registry
+    spec:
+      containers:
+        - name: node-registry
+          image: ghcr.io/OWNER/cse474-dfs-node-registry:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8003
+          envFrom:
+            - configMapRef:
+                name: node-registry-config
+            - secretRef:
+                name: node-registry-secret
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8003
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8003
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              cpu: 250m
+              memory: 192Mi

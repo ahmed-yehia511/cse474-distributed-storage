@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: replication-config
+  namespace: cse474-dfs
+data:
+  LOG_LEVEL: "INFO"
+  NODE_REGISTRY_URL: "http://node-registry:8003"
+  METADATA_SERVICE_URL: "http://metadata:8002"
+  REPLICATION_FACTOR: "2"
+  WORKER_INTERVAL_SECONDS: "2"
+  TASK_MAX_ATTEMPTS: "5"

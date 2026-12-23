@@ -1,0 +1,240 @@
+name: cse474-dfs
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?Set POSTGRES_SUPERUSER_PASSWORD in .env}
+      POSTGRES_DB: postgres
+      AUTH_DB_NAME: ${AUTH_DB_NAME:-auth_db}
+      AUTH_DB_USER: ${AUTH_DB_USER:-auth_user}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD in .env}
+      METADATA_DB_NAME: ${METADATA_DB_NAME:-metadata_db}
+      METADATA_DB_USER: ${METADATA_DB_USER:-metadata_user}
+      METADATA_DB_PASSWORD: ${METADATA_DB_PASSWORD:?Set METADATA_DB_PASSWORD in .env}
+      REGISTRY_DB_NAME: ${REGISTRY_DB_NAME:-registry_db}
+      REGISTRY_DB_USER: ${REGISTRY_DB_USER:-registry_user}
+      REGISTRY_DB_PASSWORD: ${REGISTRY_DB_PASSWORD:?Set REGISTRY_DB_PASSWORD in .env}
+      REPLICATION_DB_NAME: ${REPLICATION_DB_NAME:-replication_db}
+      REPLICATION_DB_USER: ${REPLICATION_DB_USER:-replication_user}
+      REPLICATION_DB_PASSWORD: ${REPLICATION_DB_PASSWORD:?Set REPLICATION_DB_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-dbs.sh:/docker-entrypoint-initdb.d/init-dbs.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 256m
+
+  auth:
+    build: ./services/auth
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${AUTH_DB_USER:-auth_user}:${AUTH_DB_PASSWORD}@postgres:5432/${AUTH_DB_NAME:-auth_db}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+      LOG_LEVEL: INFO
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: 192m
+
+  node-registry:
+    build: ./services/node-registry
+    restart: unless-stopped
+    ports:
+      - "8003:8003"
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${REGISTRY_DB_USER:-registry_user}:${REGISTRY_DB_PASSWORD}@postgres:5432/${REGISTRY_DB_NAME:-registry_db}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+      REPLICATION_SERVICE_URL: http://replication:8004
+      NODE_DOWN_TIMEOUT_SECONDS: ${NODE_DOWN_TIMEOUT_SECONDS:-15}
+      FAILURE_CHECK_INTERVAL_SECONDS: ${FAILURE_CHECK_INTERVAL_SECONDS:-5}
+      LOG_LEVEL: INFO
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: 192m
+
+  replication:
+    build: ./services/replication
+    restart: unless-stopped
+    ports:
+      - "8004:8004"
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${REPLICATION_DB_USER:-replication_user}:${REPLICATION_DB_PASSWORD}@postgres:5432/${REPLICATION_DB_NAME:-replication_db}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+      NODE_REGISTRY_URL: http://node-registry:8003
+      METADATA_SERVICE_URL: http://metadata:8002
+      REPLICATION_FACTOR: ${REPLICATION_FACTOR:-2}
+      WORKER_INTERVAL_SECONDS: 2
+      TASK_MAX_ATTEMPTS: 5
+      LOG_LEVEL: INFO
+    depends_on:
+      postgres:
+        condition: service_healthy
+      node-registry:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: 192m
+
+  metadata:
+    build: ./services/metadata
+    restart: unless-stopped
+    ports:
+      - "8002:8002"
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${METADATA_DB_USER:-metadata_user}:${METADATA_DB_PASSWORD}@postgres:5432/${METADATA_DB_NAME:-metadata_db}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+      AUTH_SERVICE_URL: http://auth:8001
+      NODE_REGISTRY_URL: http://node-registry:8003
+      REPLICATION_SERVICE_URL: http://replication:8004
+      CHUNK_SIZE_BYTES: ${CHUNK_SIZE_BYTES:-1048576}
+      REPLICATION_FACTOR: ${REPLICATION_FACTOR:-2}
+      LOG_LEVEL: INFO
+    depends_on:
+      postgres:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+      node-registry:
+        condition: service_healthy
+      replication:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: 192m
+
+  storage-0:
+    build: ./services/storage-node
+    restart: unless-stopped
+    ports:
+      - "8005:8005"
+    environment:
+      NODE_NAME: storage-0
+      NODE_BASE_URL: http://storage-0:8005
+      NODE_REGISTRY_URL: http://node-registry:8003
+      HEARTBEAT_INTERVAL_SECONDS: ${HEARTBEAT_INTERVAL_SECONDS:-5}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+      DATA_DIR: /data
+      LOG_LEVEL: INFO
+    volumes:
+      - storage0_data:/data
+    depends_on:
+      node-registry:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: 128m
+
+  storage-1:
+    build: ./services/storage-node
+    restart: unless-stopped
+    ports:
+      - "8006:8005"
+    environment:
+      NODE_NAME: storage-1
+      NODE_BASE_URL: http://storage-1:8005
+      NODE_REGISTRY_URL: http://node-registry:8003
+      HEARTBEAT_INTERVAL_SECONDS: ${HEARTBEAT_INTERVAL_SECONDS:-5}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+      DATA_DIR: /data
+      LOG_LEVEL: INFO
+    volumes:
+      - storage1_data:/data
+    depends_on:
+      node-registry:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: 128m
+
+  storage-2:
+    build: ./services/storage-node
+    restart: unless-stopped
+    ports:
+      - "8007:8005"
+    environment:
+      NODE_NAME: storage-2
+      NODE_BASE_URL: http://storage-2:8005
+      NODE_REGISTRY_URL: http://node-registry:8003
+      HEARTBEAT_INTERVAL_SECONDS: ${HEARTBEAT_INTERVAL_SECONDS:-5}
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:?Set INTERNAL_SERVICE_TOKEN in .env}
+      DATA_DIR: /data
+      LOG_LEVEL: INFO
+    volumes:
+      - storage2_data:/data
+    depends_on:
+      node-registry:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/ready', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    mem_limit: 128m
+
+  prometheus:
+    image: prom/prometheus:v2.53.1
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    mem_limit: 192m
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    mem_limit: 192m
+
+volumes:
+  postgres_data:
+  storage0_data:
+  storage1_data:
+  storage2_data:
+  prometheus_data:
+  grafana_data:

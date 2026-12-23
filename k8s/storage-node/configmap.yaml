@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: storage-node-config
+  namespace: cse474-dfs
+data:
+  LOG_LEVEL: "INFO"
+  NODE_REGISTRY_URL: "http://node-registry:8003"
+  HEARTBEAT_INTERVAL_SECONDS: "5"
+  DATA_DIR: "/data"

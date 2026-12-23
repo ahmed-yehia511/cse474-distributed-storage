@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: node-registry-config
+  namespace: cse474-dfs
+data:
+  LOG_LEVEL: "INFO"
+  REPLICATION_SERVICE_URL: "http://replication:8004"
+  NODE_DOWN_TIMEOUT_SECONDS: "15"
+  FAILURE_CHECK_INTERVAL_SECONDS: "5"

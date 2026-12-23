@@ -1,0 +1,34 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: auth
+    static_configs:
+      - targets: ["auth:8001"]
+        labels:
+          service: auth
+
+  - job_name: metadata
+    static_configs:
+      - targets: ["metadata:8002"]
+        labels:
+          service: metadata
+
+  - job_name: node-registry
+    static_configs:
+      - targets: ["node-registry:8003"]
+        labels:
+          service: node-registry
+
+  - job_name: replication
+    static_configs:
+      - targets: ["replication:8004"]
+        labels:
+          service: replication
+
+  - job_name: storage-nodes
+    static_configs:
+      - targets: ["storage-0:8005", "storage-1:8005", "storage-2:8005"]
+        labels:
+          service: storage-node

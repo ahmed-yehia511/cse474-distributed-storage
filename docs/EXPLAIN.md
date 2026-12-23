@@ -191,3 +191,68 @@
    - **ج:** `_enqueue_task_idempotent` بتتأكد إن مفيش task `PENDING` أو `IN_PROGRESS` لنفس `(chunk_id, target_node)` قبل ما تضيف صف جديد.
 3. **س: إيه الفرق بين Failure Detection و Integrity Check؟**
    - **ج:** Failure Detection بيكتشف إن node كاملة وقفت (missed heartbeats). Integrity Check بيكتشف bit rot أو تلف صامت في ملفات chunk جوه node لسه `UP` وشغالة.
+
+---
+
+## T8 — Docker Compose والاختبار الشامل من البداية للنهاية (E2E)
+
+### إيه اللي اتبنى؟
+- `docker-compose.yml`: بيشغّل الـ 5 خدمات (`auth`, `metadata`, `node-registry`, `replication`, و 3 نسخ من `storage-node`) + `postgres:16-alpine` واحد + `prometheus` و `grafana`، وكل حاوية عليها `mem_limit` صغيرة عشان تناسب رام 8GB / WSL2 5GB.
+- `infra/postgres/init-dbs.sh`: بيعمل **4 databases و 4 users منفصلين** (`auth_db`, `metadata_db`, `registry_db`, `replication_db`) ويسحب صلاحيات `PUBLIC` عشان مفيش خدمة تقدر تشوف بيانات خدمة تانية.
+- `tests/e2e_test.py`: اختبار شامل يرفع ملف 3MB، يتأكد من توزيع الـ chunks، يحمل ويقارن SHA-256، يقتل Storage Node حقيقية، يستنى `Node Registry` و `Replication` يعيدوا النسخ لـ 2 نسخ سليمة، يعمل تحميل تاني + `integrity/check`، ويختبر الـ chaos isolation.
+- ملحوظة أمينة: لأن Docker مش متثبّت على الجهاز ده، شغّلنا الاختبار الحقيقي بـ `--local` على 7 processes حقيقية (كل خدمات FastAPI شغالة فعليًا عبر HTTP).
+
+### أسئلة مناقشة متوقعة وإجاباتها
+1. **س: ليه حطيتوا 4 databases جوه PostgreSQL container واحدة بدل 4 containers؟**
+   - **ج:** عشان قيود الرام (8GB / WSL2 5GB)، وفي نفس الوقت `init-dbs.sh` بيضمن عزل منطقي كامل (كل خدمة ليها DB و User مخصص و `REVOKE ALL FROM PUBLIC`).
+2. **س: إيه اللي يثبت إن نظامك بيتعافى تلقائيًا لو Storage Node وقعت؟**
+   - **ج:** اختبار `tests/e2e_test.py --local` بيقتل process فعلية لـ Storage Node، وبيثبت إن الـ Failure Detector كشفها `DOWN`، و `Replication` نسخ كل chunk متأثرة لعقدة تالتة وحدّث `Metadata`، والتحميل بعد العطل رجّع نفس الـ SHA-256 بالبايت.
+
+---
+
+## T9 — Kubernetes (Minikube Manifests)
+
+### إيه اللي اتبنى؟
+- Namespace: `k8s/namespace.yaml` (`cse474-dfs`).
+- لكل خدمة (`auth`, `metadata`, `node-registry`, `replication`): `deployment.yaml` (`replicas: 2`, liveness `/health`, readiness `/ready`, limits صغيرة), `service.yaml` (ClusterIP), `configmap.yaml`, `secret.example.yaml` (placeholders فقط).
+- `k8s/storage-node/`:
+  - `statefulset.yaml` (`replicas: 3`, PVC لكل pod بـ `volumeClaimTemplates`, أسماء ثابتة `storage-0`, `storage-1`, `storage-2` عبر downward API).
+  - `service-headless.yaml` (`clusterIP: None`) عشان كل node تاخد DNS ثابت (`storage-0.storage-headless...`).
+  - `service.yaml` (ClusterIP).
+- `k8s/postgres/` (StatefulSet + init-dbs.sh ConfigMap + secret.example.yaml) و `k8s/observability/monitoring.yaml` (Prometheus + Grafana).
+- **ملاحظة مهمة للـ demo:** لما تمسح pod من StatefulSet (`kubectl delete pod storage-1`) Kubernetes بيرجعه بسرعة جدًا، فلو عايز تورّي الـ re-replication بوضوح، اعمل `kubectl scale statefulset storage --replicas=2` لمدة 20–30 ثانية.
+
+### أسئلة مناقشة متوقعة وإجاباتها
+1. **س: ليه `storage-node` عبارة عن StatefulSet مش Deployment؟**
+   - **ج:** لأن كل عقدة تخزين ليها هوية ثابتة (`storage-0`, `storage-1`, `storage-2`) و volume/SQLite خاص بيها (`PVC`) لازم يفضل مربوط بنفس الاسم حتى لو الـ pod اتعمله restart.
+2. **س: إيه فايدة الـ Headless Service (`clusterIP: None`)؟**
+   - **ج:** بيدي كل pod في الـ StatefulSet عنوان DNS فردي ثابت بدل Load Balancer عشوائي، عشان `Metadata` و `Replication` يقدروا يكلّموا `storage-0` أو `storage-2` بالاسم مباشرة.
+
+---
+
+## T10 — المراقبة والرسوم البيانية (Observability: Prometheus + Grafana)
+
+### إيه اللي اتبنى؟
+- `observability/prometheus.yml`: يسحب `/metrics` كل 5 ثواني من كل الـ 5 خدمات.
+- `observability/grafana/provisioning/`: datasource + dashboard متبرمجة جاهزة (`cse474-overview.json`) فيها:
+  - Request Rate, Error Rate, Latency p95
+  - Storage Nodes UP vs DOWN
+  - Replication Tasks by Status
+  - Storage Node Used Bytes
+  - Injected Chaos (error rate / latency)
+
+---
+
+## T11 — خط التكامل والنشر المستمر (CI/CD: GitHub Actions)
+
+### إيه اللي اتبنى؟
+- `.github/workflows/ci-cd.yml` فيه الـ 8 مراحل المطلوبة في spec §7:
+  1. Lint (`ruff` + `sync_common.py --check`)
+  2. Unit Tests (matrix على الـ 5 خدمات)
+  3. Integration E2E Test (`python tests/e2e_test.py --local`)
+  4. Docker Build (matrix على الـ 5 خدمات)
+  5. Push to GHCR
+  6. Deploy to Minikube inside runner
+  7. Smoke Test
+  8. Tag Release (`v1.0.<run_number>`)
+- **Rollback تلقائي:** step بـ `if: failure()` بيعمل `kubectl rollout undo` لكل الـ Deployments والـ StatefulSet، وفيه input `simulate_failure=true` في `workflow_dispatch` عشان تعرض للجنة تجربة Rollback حية من غير ما تكسر `main`.

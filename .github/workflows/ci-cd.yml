@@ -1,0 +1,244 @@
+name: CSE474 CI/CD Pipeline
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      simulate_failure:
+        description: "Force smoke test failure to demonstrate automatic rollback"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: cse474-dfs
+  NAMESPACE: cse474-dfs
+
+jobs:
+  # Stage 1: Lint & template sync check
+  lint:
+    name: 1. Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff
+      - run: python scripts/sync_common.py --check
+      - run: ruff check services templates scripts tests
+
+  # Stage 2: Unit tests (matrix over the 5 microservices)
+  unit-tests:
+    name: 2. Unit Tests (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    needs: lint
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [auth, metadata, node-registry, replication, storage-node]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install service + test dependencies
+        run: |
+          pip install -r services/${{ matrix.service }}/requirements.txt pytest httpx
+      - name: Run unit tests
+        run: pytest services/${{ matrix.service }}/tests -v
+
+  # Stage 3: Integration test (full 7-process upload/download/node-failure/chaos)
+  integration-tests:
+    name: 3. Integration E2E Test
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install fastapi==0.127.1 uvicorn==0.40.0 pydantic==2.12.5 \
+            SQLAlchemy==2.0.45 psycopg2-binary==2.9.11 python-multipart==0.0.21 \
+            httpx==0.29.0 bcrypt==5.1.0 PyJWT==2.15.1
+      - name: Run end-to-end cluster test
+        run: python tests/e2e_test.py --local
+
+  # Stages 4 & 5: Docker Build & Push to GHCR
+  build-and-push:
+    name: 4-5. Build & Push (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    needs: integration-tests
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [auth, metadata, node-registry, replication, storage-node]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Lowercase image name
+        id: img
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "name=${{ env.REGISTRY }}/${OWNER}/${{ env.IMAGE_PREFIX }}-${{ matrix.service }}" >> "$GITHUB_OUTPUT"
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./services/${{ matrix.service }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ steps.img.outputs.name }}:${{ github.sha }}
+            ${{ steps.img.outputs.name }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Stages 6, 7 & Rollback: Deploy to Minikube in runner, smoke test, rollback on failure
+  deploy-and-smoke:
+    name: 6-7. Deploy to Minikube & Smoke Test
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start Minikube
+        uses: medyagh/setup-minikube@latest
+        with:
+          kubernetes-version: stable
+          memory: 4096
+          cpus: 2
+      - name: Generate ephemeral CI secrets and apply manifests
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          INT_TOK="ci-service-$(date +%s)"
+          JWT_SEC="ci-jwt-secret-$(date +%s)-padding-to-32-bytes"
+          PG_PASS="ci-pg-$(date +%s)"
+          AUTH_PASS="ci-auth-$(date +%s)"
+          META_PASS="ci-meta-$(date +%s)"
+          REG_PASS="ci-reg-$(date +%s)"
+          REP_PASS="ci-rep-$(date +%s)"
+          GRAF_PASS="ci-graf-$(date +%s)"
+
+          kubectl apply -f k8s/namespace.yaml
+
+          kubectl -n "${NAMESPACE}" create secret generic postgres-secret \
+            --from-literal=POSTGRES_PASSWORD="${PG_PASS}" \
+            --from-literal=AUTH_DB_PASSWORD="${AUTH_PASS}" \
+            --from-literal=METADATA_DB_PASSWORD="${META_PASS}" \
+            --from-literal=REGISTRY_DB_PASSWORD="${REG_PASS}" \
+            --from-literal=REPLICATION_DB_PASSWORD="${REP_PASS}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic auth-secret \
+            --from-literal=DATABASE_URL="postgresql+psycopg2://auth_user:${AUTH_PASS}@postgres:5432/auth_db" \
+            --from-literal=JWT_SECRET="${JWT_SEC}" \
+            --from-literal=INTERNAL_SERVICE_TOKEN="${INT_TOK}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic metadata-secret \
+            --from-literal=DATABASE_URL="postgresql+psycopg2://metadata_user:${META_PASS}@postgres:5432/metadata_db" \
+            --from-literal=INTERNAL_SERVICE_TOKEN="${INT_TOK}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic node-registry-secret \
+            --from-literal=DATABASE_URL="postgresql+psycopg2://registry_user:${REG_PASS}@postgres:5432/registry_db" \
+            --from-literal=INTERNAL_SERVICE_TOKEN="${INT_TOK}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic replication-secret \
+            --from-literal=DATABASE_URL="postgresql+psycopg2://replication_user:${REP_PASS}@postgres:5432/replication_db" \
+            --from-literal=INTERNAL_SERVICE_TOKEN="${INT_TOK}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic storage-node-secret \
+            --from-literal=INTERNAL_SERVICE_TOKEN="${INT_TOK}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic grafana-secret \
+            --from-literal=GF_SECURITY_ADMIN_PASSWORD="${GRAF_PASS}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl apply -f k8s/postgres/configmap.yaml
+          kubectl apply -f k8s/postgres/deployment.yaml
+          kubectl -n "${NAMESPACE}" rollout status statefulset/postgres --timeout=120s
+
+          for svc in auth node-registry replication metadata; do
+            kubectl apply -f "k8s/${svc}/configmap.yaml"
+            sed "s|ghcr.io/OWNER/|ghcr.io/${OWNER}/|g; s|:latest|:${{ github.sha }}|g" \
+              "k8s/${svc}/deployment.yaml" | kubectl apply -f -
+            kubectl apply -f "k8s/${svc}/service.yaml"
+          done
+
+          kubectl apply -f k8s/storage-node/configmap.yaml
+          kubectl apply -f k8s/storage-node/service-headless.yaml
+          kubectl apply -f k8s/storage-node/service.yaml
+          sed "s|ghcr.io/OWNER/|ghcr.io/${OWNER}/|g; s|:latest|:${{ github.sha }}|g" \
+            k8s/storage-node/statefulset.yaml | kubectl apply -f -
+
+          for svc in auth node-registry replication metadata; do
+            kubectl -n "${NAMESPACE}" rollout status "deployment/${svc}" --timeout=150s
+          done
+          kubectl -n "${NAMESPACE}" rollout status statefulset/storage --timeout=180s
+
+      - name: Smoke Test
+        run: |
+          if [ "${{ inputs.simulate_failure }}" = "true" ]; then
+            echo "Simulating smoke test failure to demonstrate rollback!"
+            exit 1
+          fi
+          for pair in "auth:8001" "metadata:8002" "node-registry:8003" "replication:8004" "storage:8005"; do
+            svc="${pair%%:*}"
+            port="${pair##*:}"
+            kubectl -n "${NAMESPACE}" port-forward "svc/${svc}" "${port}:${port}" >/tmp/pf-${svc}.log 2>&1 &
+            PF_PID=$!
+            sleep 2
+            curl -sf "http://127.0.0.1:${port}/health" | grep -q '"success":true'
+            curl -sf "http://127.0.0.1:${port}/ready" | grep -q '"success":true'
+            kill "${PF_PID}" || true
+          done
+          echo "All Kubernetes smoke tests passed!"
+
+      - name: Automatic Rollback on Failure
+        if: failure()
+        run: |
+          echo "Deployment or smoke test failed — rolling back!"
+          for svc in auth node-registry replication metadata; do
+            kubectl -n "${NAMESPACE}" rollout undo "deployment/${svc}" || true
+          done
+          kubectl -n "${NAMESPACE}" rollout undo statefulset/storage || true
+          kubectl -n "${NAMESPACE}" get pods -o wide
+
+  # Stage 8: Tag Release
+  tag-release:
+    name: 8. Tag Release
+    runs-on: ubuntu-latest
+    needs: deploy-and-smoke
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Create and push release tag
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "${TAG}" -m "Automated release ${TAG} (${{ github.sha }})"
+          git push origin "${TAG}"
