@@ -256,3 +256,23 @@
   7. Smoke Test
   8. Tag Release (`v1.0.<run_number>`)
 - **Rollback تلقائي:** step بـ `if: failure()` بيعمل `kubectl rollout undo` لكل الـ Deployments والـ StatefulSet، وفيه input `simulate_failure=true` في `workflow_dispatch` عشان تعرض للجنة تجربة Rollback حية من غير ما تكسر `main`.
+
+---
+
+## T12 & T13 — التوثيق والمخططات ودليل العرض (Deliverables & Demo Audit)
+
+### إيه اللي اتبنى؟
+- `README.md`: خطوات التشغيل محليًا، بـ Docker Compose، وعلى Minikube، مع روابط كل التوثيق.
+- `docs/API.md`: توثيق كامل لكل endpoints في الـ 5 خدمات وشكل الـ JSON envelope والـ authentication.
+- `docs/SERVICES.md`: ERD + Sequence Diagram بـ Mermaid لكل خدمة من الـ 5 خدمات.
+- `docs/ARCHITECTURE.md`:
+  - Event-Driven Architecture Diagram مع شرح صريح إن التواصل REST وإشعار `node-down` هو الـ event، ومرجعية لـ 3 أنظمة حقيقية (**HDFS/GFS**, **Amazon S3**, **Ceph**).
+  - Collaboration Diagram (رفع ملف مع النسخ المتماثل).
+  - Kubernetes Deployment Diagram.
+- `docs/DEMO.md`: أوامر العرض النهائي لكل بند في Spec §9 + جدول Audit صريح (`done` / `partial` / `missing`).
+
+### أسئلة مناقشة متوقعة وإجاباتها
+1. **س: نظامك بيتواصل بـ REST فقط، فليه المخطط اسمه Event-Driven؟**
+   - **ج:** لأننا بنميّز بين نمط الـ *architecture* وبروتوكول الـ *transport*. اكتشاف عطل عقدة (`node-down`) بيتعامل كـ event بيتسجّل في `registry_db` (`notification_pending=true`) ويتبعت كـ at-least-once HTTP notification لخدمة `Replication` اللي بتخزّنه كـ task دايمة وتعالجه بشكل غير متزامن (asynchronous worker).
+2. **س: إيه أوجه الشبه بين نظامك و HDFS / Amazon S3؟**
+   - **ج:** زي **HDFS/GFS**: فصل Metadata عن Data Nodes، تقسيم الملفات لـ chunks ثابتة، heartbeats لاكتشاف الأعطال، وإعادة نسخ تلقائية. وزي **Amazon S3**: checksums لكل object مع التحقق من السلامة وإعادة التدقيق في الخلفية (integrity check).
