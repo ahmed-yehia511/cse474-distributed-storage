@@ -67,3 +67,28 @@
    - **ج:** لما العميل يجدد التوكن، القديم بيتحذف وجديد بيتكريت في نفس الـ transaction. ومع `replicas = 2`، `FOR UPDATE` بيمنع إن طلبين متزامنين بنفس التوكن ينجحوا مرتين.
 3. **س: ليه رسالة الخطأ في `login` عامة (`Invalid email or password`)؟**
    - **ج:** عشان نمنع User Enumeration — المهاجم ميعرفش الإيميل موجود في النظام ولا لأ.
+
+---
+
+## T3 — خدمة تسجيل العقد واكتشاف الأعطال (Node Registry)
+
+### إيه اللي اتبنى؟
+- جدول `nodes(id, name UNIQUE, base_url, last_seen, status, used_bytes, notification_pending, notified_at)`.
+- الـ Endpoints:
+  - `POST /nodes/register`: **idempotent** — لو الـ node مسجلة قبل كده بيحدّث بياناتها ويرجعها `UP` بدل ما يعمل duplicate.
+  - `POST /nodes/{id}/heartbeat`: يقبل الـ `id` الرقمي أو الاسم (زي `storage-0`)، ويحدّث `last_seen` و `used_bytes`.
+  - `GET /nodes?status=UP|DOWN`: يرجّع قايمة العقد حسب الحالة.
+- كلها محمية بـ `X-Service-Token` (لما `INTERNAL_SERVICE_TOKEN` يكون متظبط).
+- **Failure Detector** شغال في الخلفية كل `FAILURE_CHECK_INTERVAL_SECONDS` (5s):
+  - أي node عدّى عليها `NODE_DOWN_TIMEOUT_SECONDS` (15s) من غير heartbeat بتتحوّل `DOWN` وبيتعلم عليها `notification_pending = true`.
+  - بيبعت `POST /replication/node-down`؛ لو فشل، بيفضل `notification_pending = true` وبيحاول تاني في الدورة اللي بعدها.
+  - على PostgreSQL بيستخدم `FOR UPDATE SKIP LOCKED` عشان لو شغال 2 replicas ميبعتوش نفس الإشعار مرتين.
+- أضفنا gauges في `/metrics`: `storage_nodes_up` و `storage_nodes_down`.
+
+### أسئلة مناقشة متوقعة وإجاباتها
+1. **س: ليه `POST /nodes/register` لازم يكون idempotent؟**
+   - **ج:** لما pod للـ Storage Node يعمل restart أو الشبكة تقطع وتعيد الـ request، لازم يعيد تسجيل نفسه بأمان من غير ما يتكرر في الداتابيز.
+2. **س: إيه اللي يحصل لو `Node Registry` عنده 2 replicas والاتنين شغالين Failure Detector؟**
+   - **ج:** على PostgreSQL بنستخدم `SELECT ... FOR UPDATE SKIP LOCKED`، فكل صف متقفل بـ replica واحدة بس والتانية بتعديه. وكمان خدمة Replication نفسها هتتعامل مع `node-down` بشكل idempotent.
+3. **س: ليه بتسجّلوا `notification_pending` في الداتابيز بدل ما تبعتوا HTTP وخلاص؟**
+   - **ج:** لو Replication وقع لحظيًا وقت ما node وقعت، الـ event مش هتضيع — هتتخزّن وتتعاد محاولتها تلقائيًا لحد ما تنجح (at-least-once delivery).
