@@ -117,3 +117,25 @@
    - **ج:** عشان إحنا بنختبر تعامل باقي النظام مع بطء أو أخطاء التخزين (latency/503) ومنبقاش بنفشل Prometheus scraping أو نخلي Kubernetes يقتل الـ pod قبل ما نشوف الجرافات بتتحرك.
 3. **س: لو حد عدّل byte واحد في ملف الـ chunk على الديسك إيه اللي يحصل؟**
    - **ج:** `GET /objects/{chunk_id}` هيكتشف mismatch في SHA-256 ويرجّع `500 CORRUPT_OBJECT`، وبالتالي `Metadata` هيعمل fallback لنسخة تانية سليمة.
+
+---
+
+## T5 — خدمة النسخ المتماثل: التخطيط (Replication Planning)
+
+### إيه اللي اتبنى؟
+- جدولين مطابقين للـ spec:
+  - `replication_policies(id PK, default_factor)` (متزرع بـ `default_factor = 2`).
+  - `replication_tasks(id PK, chunk_id, source_node, target_node, status, attempts, last_error, created_at, updated_at)`.
+- `POST /replication/plan`:
+  - محمي بـ `X-Service-Token`.
+  - بيجيب العقد الـ `UP` من `Node Registry`.
+  - يستبعد `exclude_nodes` ويمنع التكرار.
+  - يرتّب العقد حسب أقل `used_bytes` (balance by load) مع tie-break ثابت بالاسم، ويختار `factor` عقد مميزة.
+  - لو أقل من عدد النسخ المطلوب (مثلاً عقدة واحدة بس `UP`)، يرجّع `503 INSUFFICIENT_STORAGE_NODES`.
+- `GET /replication/tasks` جاهز للعرض مع فلاتر الحالة و Prometheus gauge `replication_tasks_total`.
+
+### أسئلة مناقشة متوقعة وإجاباتها
+1. **س: ليه الترتيب بـ `used_bytes` مهم؟**
+   - **ج:** عشان نوزع الـ chunks بالتساوي على الـ 3 Storage Nodes ومفيش node تتملي قبل الباقيين (load balancing).
+2. **س: إيه اللي يحصل لو فيه عقدة واحدة بس شغالة ورفعنا ملف؟**
+   - **ج:** `POST /replication/plan` بيرفض يرجّع خطة ناقصة وبيرجّع `503` عشان منكتبش نسخة واحدة بس ونضحك على العميل إن الملف محفوظ بـ replication factor 2.
