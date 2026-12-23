@@ -1,0 +1,17 @@
+sequenceDiagram
+    participant SN as Storage Node
+    participant NR as Node Registry
+    participant M as Metadata
+
+    SN->>NR: POST /nodes/register {name, base_url, used_bytes}
+    NR-->>SN: 201 UP
+    loop Every 5 seconds
+        SN->>NR: POST /nodes/{name}/heartbeat {used_bytes}
+        NR-->>SN: 200 UP
+    end
+    M->>SN: PUT /objects/c-1 (X-Chunk-SHA256)
+    SN->>SN: Apply chaos (if enabled) + verify SHA-256 + atomic write
+    SN-->>M: 201 {chunk_id, size, hash}
+    M->>SN: GET /objects/c-1
+    SN->>SN: Read file + verify SHA-256
+    SN-->>M: 200 bytes (or 500 CORRUPT_OBJECT)

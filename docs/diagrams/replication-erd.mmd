@@ -1,0 +1,18 @@
+erDiagram
+    REPLICATION_POLICIES {
+        int id PK
+        int default_factor "default 2, CHECK >= 1"
+    }
+    REPLICATION_TASKS {
+        int id PK
+        string chunk_id "indexed"
+        string source_node
+        string target_node
+        string replace_node "nullable"
+        string expected_hash "nullable"
+        string status "PENDING | IN_PROGRESS | COMPLETED | FAILED"
+        int attempts "CHECK >= 0"
+        text last_error "nullable"
+        datetime created_at
+        datetime updated_at
+    }

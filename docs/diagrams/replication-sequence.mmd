@@ -1,0 +1,22 @@
+sequenceDiagram
+    participant NR as Node Registry
+    participant RP as Replication
+    participant M as Metadata
+    participant S0 as storage-0 (UP)
+    participant S2 as storage-2 (UP)
+
+    NR->>RP: POST /replication/node-down {node_id: 'storage-1'}
+    RP->>M: GET /internal/nodes/storage-1/chunks
+    M-->>RP: Affected chunks + surviving replicas
+    RP->>NR: GET /nodes?status=UP
+    NR-->>RP: [storage-0, storage-2]
+    RP->>RP: Enqueue idempotent PENDING tasks
+    Note over RP: Background worker (SKIP LOCKED)
+    RP->>S0: GET /objects/c-1
+    S0-->>RP: Chunk bytes
+    RP->>RP: Verify SHA-256 == expected_hash
+    RP->>S2: PUT /objects/c-1 (X-Chunk-SHA256)
+    S2-->>RP: 201 Created
+    RP->>M: PUT /chunks/1/replicas {add_nodes: ['storage-2'], remove_nodes: ['storage-1']}
+    M-->>RP: 200 OK
+    RP->>RP: Mark task COMPLETED

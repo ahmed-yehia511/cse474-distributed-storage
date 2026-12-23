@@ -1,0 +1,19 @@
+sequenceDiagram
+    participant C as Client
+    participant A as Auth Service
+    participant DB as auth_db
+    participant M as Metadata Service
+
+    C->>A: POST /auth/register {name, email, password}
+    A->>A: bcrypt hash password + generate opaque refresh token
+    A->>DB: INSERT users + refresh_tokens(SHA-256 hash)
+    A-->>C: 201 {user_id, token (JWT), refresh_token}
+
+    C->>A: POST /auth/refresh {refresh_token}
+    A->>DB: SELECT ... FOR UPDATE by SHA-256 hash
+    A->>DB: DELETE old token, INSERT rotated token
+    A-->>C: 200 {token, refresh_token}
+
+    C->>M: GET /files (Bearer JWT)
+    M->>A: GET /auth/verify (Bearer JWT)
+    A-->>M: 200 {valid: true, user_id, email, role}

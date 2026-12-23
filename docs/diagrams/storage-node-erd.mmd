@@ -1,0 +1,13 @@
+erDiagram
+    OBJECTS {
+        string chunk_id PK
+        string path
+        bigint size "CHECK >= 0"
+        string hash "SHA-256 hex"
+    }
+    CHAOS_RULES {
+        int id PK
+        string type UK "latency | error_rate"
+        float value
+        bool enabled
+    }

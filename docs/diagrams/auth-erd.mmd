@@ -1,0 +1,16 @@
+erDiagram
+    USERS ||--o{ REFRESH_TOKENS : owns
+    USERS {
+        int id PK
+        string name
+        string email UK "UNIQUE, indexed"
+        string password_hash "bcrypt"
+        string role "CHECK IN ('user','admin')"
+        datetime created_at
+    }
+    REFRESH_TOKENS {
+        int id PK
+        int user_id FK "ON DELETE CASCADE, indexed"
+        string token_hash UK "SHA-256, UNIQUE, indexed"
+        datetime expires_at "indexed"
+    }

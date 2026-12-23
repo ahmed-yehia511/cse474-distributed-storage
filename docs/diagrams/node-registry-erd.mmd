@@ -1,0 +1,11 @@
+erDiagram
+    NODES {
+        int id PK
+        string name UK "UNIQUE, indexed"
+        string base_url
+        datetime last_seen "indexed with status"
+        string status "UP | DOWN"
+        bigint used_bytes "CHECK >= 0"
+        bool notification_pending
+        datetime notified_at "nullable"
+    }

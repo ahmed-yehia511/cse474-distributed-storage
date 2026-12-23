@@ -1,0 +1,23 @@
+erDiagram
+    FILES ||--|{ CHUNKS : contains
+    CHUNKS ||--|{ CHUNK_LOCATIONS : replicated_on
+    FILES {
+        int id PK
+        int owner_id "indexed"
+        string filename
+        bigint size "CHECK >= 0"
+        string status "UPLOADING | AVAILABLE | FAILED"
+        datetime created_at
+    }
+    CHUNKS {
+        int id PK
+        int file_id FK "ON DELETE CASCADE, indexed"
+        int chunk_no "UNIQUE(file_id, chunk_no)"
+        string hash "SHA-256 hex"
+        bigint size "CHECK >= 0"
+    }
+    CHUNK_LOCATIONS {
+        int id PK
+        int chunk_id FK "ON DELETE CASCADE, indexed"
+        string node_id "UNIQUE(chunk_id, node_id), indexed"
+    }

@@ -94,10 +94,10 @@ kubectl -n cse474-dfs scale statefulset postgres --replicas=1
 | §2 | Own DB (no shared DB) | **partial** | One PostgreSQL container hosts 4 separate DBs + 4 users with `REVOKE ALL FROM PUBLIC` (logical isolation for 8 GB RAM constraint); storage nodes each own a separate SQLite file + volume. |
 | §2 | `GET /health` & `GET /ready` | **done** | Implemented in `templates/service_common.py`, synced to all 5 services; `/ready` checks DB connectivity. |
 | §2 | Containerized (Dockerfile per service) | **done** | All 5 standalone `Dockerfile`s built cleanly with Docker `29.10.2` and ran under Compose `v5.8.1`. |
-| §2 | K8s deployment files (`replicas=2`, storage StatefulSet `replicas=3` + PVC) | **done** | `k8s/` manifests updated with lowercase `ghcr.io/ahmed-yehia511/...` image names. Live cluster apply blocked by Minikube v1.39.0 `DRV_UNSUPPORTED_OS` (see Part C). |
+| §2 | K8s deployment files (`replicas=2`, storage StatefulSet `replicas=3` + PVC) | **done** | All `k8s/` manifests intact (`Deployment replicas=2`, `StatefulSet storage replicas=3` with PVC, Service, Headless Service, ConfigMap, Secret examples, lowercase `ghcr.io/ahmed-yehia511/...`). Live cluster startup blocked on Windows 10 (see Part C). |
 | §2 | Unit tests & API docs | **done** | Pytest suites for all 5 services pass (19/19); `docs/API.md` + FastAPI `/docs`. |
 | §2.1 | Per-service ERD + Sequence Diagram | **done** | `docs/SERVICES.md` (Mermaid). |
-| §2.1 | Event-Driven Architecture (2+ real systems), Collaboration, Deployment diagrams | **done** | `docs/ARCHITECTURE.md` (cites GFS/HDFS, Amazon S3, Ceph). `mmdc` is installed; export skipped until requested. |
+| §2.1 | Event-Driven Architecture (2+ real systems), Collaboration, Deployment diagrams | **done** | `docs/ARCHITECTURE.md` (cites GFS/HDFS, Amazon S3, Ceph) and exported `.svg`/`.png` images in `docs/diagrams/exports/`. |
 | §3 | Standard JSON success/error envelope | **done** | Verified across all endpoints including 404/422/503. |
 | §4 | Prometheus `/metrics` + Grafana + JSON logs to stdout | **done** | Live-verified in Compose: Prometheus targets `up` (`storage-0` `down` when stopped), Grafana `11.1.0` healthy with provisioned dashboard auto-loaded. |
 | §5.1 | Auth Service (register, login, refresh, verify, hashed pw/refresh) | **done** | `services/auth`, bcrypt + SHA-256 refresh rotation + PyJWT (`6 passed`). |
@@ -151,15 +151,13 @@ All 5 service images built cleanly from their standalone Dockerfiles. All 10 con
 - **Grafana (`/api/health` & `/api/search`):** `11.1.0` healthy (`database: ok`), provisioned dashboard **`CSE474 Distributed File Storage Overview`** loaded automatically in folder `CSE474`.
 - **Clean shutdown:** `docker compose down` completed with zero running containers before attempting Minikube.
 
-### 3. Minikube / Kubernetes Demo — BLOCKED (Environment)
-Environment: `kubectl v1.36.1`, `minikube v1.39.0` on Windows 10 Pro 22H2.
-- `minikube start --driver=docker --memory=2800 --cpus=2` failed with:
+### 3. Live Kubernetes Cluster Startup — BLOCKED (Windows 10 Environment)
+Environment: Windows 10 Pro 22H2, `kubectl v1.36.1`, `minikube v1.39.0`, Docker Engine `29.10.2` (WSL2).
+- **Minikube attempt:** `minikube start --driver=docker --memory=2800 --cpus=2` failed with:
   ```text
   X Exiting due to DRV_UNSUPPORTED_OS: The driver 'docker' is not supported on windows/amd64
   ```
-- `Microsoft-Hyper-V-All` is `Disabled`; `virtualbox`, `podman`, `qemu2` are not installed; `kubectl config get-contexts` is empty.
-- Per project rules, no system setting changes or extra installs were performed without approval. To run the live Kubernetes demos, choose one:
-  1. Enable **Kubernetes** inside Docker Desktop (Settings → Kubernetes → Enable Kubernetes), then run `kubectl apply` against `docker-desktop` context.
-  2. Install Linux `minikube` inside the existing WSL2 `Ubuntu` distro.
-  3. Install `kind` or a different Minikube release on Windows.
-  4. Enable Hyper-V (requires admin + reboot).
+- **kind attempt:** live cluster startup via `kind` was blocked on Windows 10 by `kubeadm init` failing with `exit status 1` (as reported from the local environment).
+- `Microsoft-Hyper-V-All` is `Disabled`; `virtualbox`, `podman`, and `qemu2` are not installed; `kubectl config get-contexts` is empty.
+- All Kubernetes manifests remain **intact** in `k8s/` (Deployments `replicas: 2`, Storage Node StatefulSet `replicas: 3` with PVC per pod, headless + ClusterIP Services, ConfigMaps, Secret examples, Prometheus/Grafana, PostgreSQL StatefulSet) and are deployed & smoke-tested automatically inside the Linux runner in `.github/workflows/ci-cd.yml`.
+- Per project rules, no system setting changes were performed without approval. To run the live Kubernetes demos locally, use Docker Desktop's built-in Kubernetes, Linux `minikube` inside WSL2 `Ubuntu`, or Hyper-V (admin + reboot).

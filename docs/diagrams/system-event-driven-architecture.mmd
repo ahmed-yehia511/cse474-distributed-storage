@@ -1,0 +1,48 @@
+flowchart LR
+    Client["Client (User / CLI)"]
+
+    subgraph ControlPlane["Control & Metadata Plane"]
+        Auth["Auth Service\n(JWT + bcrypt)"]
+        Meta["Metadata Service\n(Chunker & Coordinator)"]
+        Reg["Node Registry\n(Heartbeat & Failure Detector)"]
+        Rep["Replication Service\n(Planner, Worker, Integrity)"]
+    end
+
+    subgraph DataPlane["Storage Data Plane (StatefulSet)"]
+        S0["storage-0\n(SQLite + PVC)"]
+        S1["storage-1\n(SQLite + PVC)"]
+        S2["storage-2\n(SQLite + PVC)"]
+    end
+
+    subgraph Obs["Observability"]
+        Prom["Prometheus"]
+        Graf["Grafana"]
+    end
+
+    Client -- "REST: register/login" --> Auth
+    Client -- "REST: POST /files, GET /files/:id/download" --> Meta
+    Meta -- "REST: GET /auth/verify" --> Auth
+    Meta -- "REST: POST /replication/plan" --> Rep
+    Meta -- "REST: GET /nodes?status=UP" --> Reg
+    Meta -- "REST: PUT/GET/DELETE /objects/:key" --> S0
+    Meta -- "REST: PUT/GET/DELETE /objects/:key" --> S1
+    Meta -- "REST: PUT/GET/DELETE /objects/:key" --> S2
+
+    S0 -. "REST: heartbeat (5s)" .-> Reg
+    S1 -. "REST: heartbeat (5s)" .-> Reg
+    S2 -. "REST: heartbeat (5s)" .-> Reg
+
+    Reg == "Event Notification (REST retry):\nPOST /replication/node-down" ==> Rep
+    Rep -- "REST: GET /internal/nodes/:id/chunks\nPUT /chunks/:id/replicas" --> Meta
+    Rep -- "REST: GET /nodes?status=UP" --> Reg
+    Rep -- "REST: copy chunk (GET -> PUT)" --> S1
+    Rep -- "REST: copy chunk (GET -> PUT)" --> S2
+
+    Prom -. "scrape /metrics (5s)" .-> Auth
+    Prom -. "scrape /metrics (5s)" .-> Meta
+    Prom -. "scrape /metrics (5s)" .-> Reg
+    Prom -. "scrape /metrics (5s)" .-> Rep
+    Prom -. "scrape /metrics (5s)" .-> S0
+    Prom -. "scrape /metrics (5s)" .-> S1
+    Prom -. "scrape /metrics (5s)" .-> S2
+    Graf --> Prom

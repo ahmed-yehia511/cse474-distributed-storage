@@ -1,0 +1,19 @@
+sequenceDiagram
+    participant C as Client
+    participant M as Metadata
+    participant A as Auth
+    participant R as Replication
+    participant S as Storage Nodes
+
+    C->>M: POST /files (multipart)
+    M->>A: GET /auth/verify
+    A-->>M: valid user_id
+    M->>M: Split 1MB chunks + SHA-256
+    loop Each chunk
+        M->>R: POST /replication/plan
+        R-->>M: [storage-0, storage-2]
+        M->>S: PUT /objects/c-{id} (x2)
+        S-->>M: 201 Created
+    end
+    M->>M: Mark file AVAILABLE
+    M-->>C: 201 {file_id, chunks, replication_factor: 2, status: AVAILABLE}

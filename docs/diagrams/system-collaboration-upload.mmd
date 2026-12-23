@@ -1,0 +1,23 @@
+flowchart TB
+    C["Client"]
+    A["Auth Service"]
+    M["Metadata Service"]
+    R["Replication Service"]
+    N["Node Registry"]
+    S0["storage-0"]
+    S2["storage-2"]
+
+    C -- "1: POST /files (Bearer JWT, 3 MB file)" --> M
+    M -- "2: GET /auth/verify" --> A
+    A -- "3: 200 {user_id, role}" --> M
+    M -- "4: Split into 1 MB chunks, SHA-256 hash,\ninsert files(UPLOADING) & chunks" --> M
+    M -- "5: POST /replication/plan {chunk_id, size}" --> R
+    R -- "6: GET /nodes?status=UP" --> N
+    N -- "7: [storage-0, storage-1, storage-2]" --> R
+    R -- "8: {target_nodes: [storage-0, storage-2]}" --> M
+    M -- "9: PUT /objects/c-1 (X-Chunk-SHA256)" --> S0
+    M -- "10: PUT /objects/c-1 (X-Chunk-SHA256)" --> S2
+    S0 -- "11: 201 Created" --> M
+    S2 -- "12: 201 Created" --> M
+    M -- "13: Insert chunk_locations,\nmark AVAILABLE when all chunks have 2 copies" --> M
+    M -- "14: 201 {file_id, chunks, replication_factor: 2, status: AVAILABLE}" --> C

@@ -1,0 +1,17 @@
+sequenceDiagram
+    participant SN as Storage Node
+    participant NR as Node Registry
+    participant DB as registry_db
+    participant RP as Replication
+
+    SN->>NR: POST /nodes/storage-1/heartbeat
+    NR->>DB: UPDATE last_seen=now, status='UP'
+    Note over NR: 15s passes with no heartbeat
+    NR->>DB: SELECT ... FOR UPDATE SKIP LOCKED (status='UP' AND last_seen < cutoff)
+    NR->>DB: UPDATE status='DOWN', notification_pending=true
+    NR->>RP: POST /replication/node-down {node_id: 'storage-1'}
+    alt Success (2xx)
+        NR->>DB: UPDATE notification_pending=false, notified_at=now
+    else Failure / Timeout
+        Note over NR: Retry automatically on next detector cycle
+    end

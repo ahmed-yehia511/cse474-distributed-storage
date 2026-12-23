@@ -1,0 +1,49 @@
+flowchart TB
+    subgraph K8s["Kubernetes Namespace: cse474-dfs"]
+        subgraph Apps["Stateless Deployments (replicas = 2 each)"]
+            AuthPod["Deployment: auth\n2 pods | ClusterIP :8001\n/health & /ready"]
+            MetaPod["Deployment: metadata\n2 pods | ClusterIP :8002\n/health & /ready"]
+            RegPod["Deployment: node-registry\n2 pods | ClusterIP :8003\n/health & /ready"]
+            RepPod["Deployment: replication\n2 pods | ClusterIP :8004\n/health & /ready"]
+        end
+
+        subgraph Storage["StatefulSet: storage (replicas = 3)"]
+            S0["storage-0\nPVC 512Mi + SQLite"]
+            S1["storage-1\nPVC 512Mi + SQLite"]
+            S2["storage-2\nPVC 512Mi + SQLite"]
+            Headless["Headless Service:\nstorage-headless (clusterIP: None)"]
+            ClusterIP["ClusterIP Service:\nstorage :8005"]
+        end
+
+        subgraph DB["StatefulSet: postgres (replicas = 1)"]
+            PG["postgres:16-alpine\nPVC 1Gi\n4 isolated DBs + 4 users"]
+        end
+
+        subgraph Config["Config & Secrets"]
+            CM["ConfigMaps\n(URLs, timeouts, chunk size)"]
+            SEC["Secrets (git-ignored)\n(DB URLs, JWT, service token)"]
+        end
+
+        subgraph Monitoring["Observability Deployments"]
+            Prom["Prometheus :9090"]
+            Graf["Grafana :3000"]
+        end
+    end
+
+    AuthPod --> PG
+    MetaPod --> PG
+    RegPod --> PG
+    RepPod --> PG
+    Headless --- S0
+    Headless --- S1
+    Headless --- S2
+    ClusterIP --- S0
+    ClusterIP --- S1
+    ClusterIP --- S2
+    CM -.-> Apps
+    SEC -.-> Apps
+    CM -.-> Storage
+    SEC -.-> Storage
+    Graf --> Prom
+    Prom -.-> Apps
+    Prom -.-> Storage
