@@ -1,0 +1,41 @@
+# CSE474 Distributed File Storage — شرح المشروع (بالمصري)
+
+ملف بيتحدّث بعد كل Task عشان يلخص اللي اتبنى، بيشتغل إزاي، وأهم الأسئلة اللي ممكن تيجي في المناقشة.
+
+---
+
+## T1 — الهيكل الأساسي (Skeleton)
+
+### إيه اللي اتبنى؟
+- عملنا هيكل الـ repo بتاع الـ 5 microservices جوه `services/`:
+  - `auth`, `metadata`, `storage-node`, `node-registry`, `replication`
+- كل خدمة عندها `Dockerfile` و `requirements.txt` و `app/` و `tests/` مستقلين بحيث كل خدمة تقدر تتبني لوحدها (`docker build services/<name>`).
+- عملنا `.gitignore` و `.env.example` عشان منعملش commit لأي secrets حقيقية.
+- عملنا قالب مشترك `templates/service_common.py` وسكربت `scripts/sync_common.py` بينسخه جوه كل خدمة في `app/common.py`. القالب ده فيه:
+  - شكل الـ JSON response الموحّد بالظبط زي الـ spec (`success`, `data`/`error`, `meta` فيها `service` و `request_id`).
+  - Middleware للـ `X-Request-ID` (بياخد الـ header لو جاي من خدمة تانية، أو يعمل UUID جديد، وبيرجّعه في الـ response).
+  - JSON structured logging على `stdout` (سهل تتقري بأي log collector).
+  - 3 endpoints أساسيين في كل خدمة:
+    - `GET /health` (liveness: دايمًا بيرجّع 200 طول ما العملية شغالة).
+    - `GET /ready` (readiness: بيشغّل `readiness_checks` على الـ dependencies؛ لو واحدة فشلت بيرجّع `503` بالـ error envelope الموحّد).
+    - `GET /metrics` (Prometheus text exposition format: عدّاد requests، عدّاد errors، و histogram للـ latency).
+  - Exception handlers موحّدة لكل الأخطاء (`AppError`, `HTTPException`, `RequestValidationError`, وأي `Exception` غير متوقعة).
+
+### بيشتغل إزاي؟
+كل خدمة بتعمل `create_service_app(service_name, readiness_checks=...)`. لما أي request يدخل:
+1. الـ middleware بيولّد أو يقرأ `request_id`.
+2. بينفّذ الـ route، وبعدين بيحسب الوقت (`duration_ms`).
+3. بيسجّل metric جوه `MetricsRegistry` ويكتب سطر JSON log واحد على `stdout`.
+4. لو حصل أي error، الـ handler بيرجّع نفس شكل الـ JSON envelope عشان الكلاينت أو الخدمات التانية متلاقيش أشكال مختلفة.
+
+### أسئلة مناقشة متوقعة وإجاباتها
+1. **س: ليه فرّقتوا بين `/health` و `/ready`؟**
+   - **ج:** `/health` (Liveness) بيقول للـ Kubernetes إن البروسيس لسه حي ومش مهنج؛ لو فشل يعمل Restart للـ pod. أما `/ready` (Readiness) بيقول إن الخدمة جاهزة تستقبل traffic (مثلاً قاعدة البيانات شغالة)؛ لو فشل، K8s بيشيل الـ pod من الـ load balancer من غير ما يقتله ويعمله restart كل شوية.
+2. **س: ليه نسختوا `common.py` جوه كل خدمة بدل ما تعملوا import من فولدر مشترك برّه؟**
+   - **ج:** الـ spec بيقول إن كل خدمة لازم تكون مستقلة تمامًا وتتبني لوحدها. لو عملنا import من برّه فولدر الخدمة، أمر `docker build services/<name>` هيفشل أو هيحتاج context أكبر. النسخ عبر `scripts/sync_common.py` بيحافظ على التوحيد مع استقلالية كل build.
+3. **س: ليه `/metrics` مش بنفس الـ JSON envelope اللي في باقي الـ API؟**
+   - **ج:** لأن Prometheus بيفهم صيغة `text/plain; version=0.0.4` (exposition format) بس، مش JSON. ده معيار أساسي في Observability.
+4. **س: إيه فايدة الـ `request_id` في Distributed System؟**
+   - **ج:** لما طلب واحد يعدّي على `metadata` -> `replication` -> `storage-node`، وجود نفس الـ `X-Request-ID` في كل الـ logs والـ responses بيخلينا نتتبّع الطلب (request tracing) بسهولة لو حصل بطء أو error.
+5. **س: ليه استخدمتوا `MetricsRegistry` داخلي بدل مكتبة خارجية في T1؟**
+   - **ج:** بيطلّع نفس الـ Prometheus format القياسي من غير أي dependencies زيادة في البداية، و thread-safe بـ `threading.Lock`، وسهل نضيف عليه custom gauges بعدين (زي عدد الـ UP nodes والـ replication tasks).
