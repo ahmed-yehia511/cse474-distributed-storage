@@ -39,3 +39,31 @@
    - **ج:** لما طلب واحد يعدّي على `metadata` -> `replication` -> `storage-node`، وجود نفس الـ `X-Request-ID` في كل الـ logs والـ responses بيخلينا نتتبّع الطلب (request tracing) بسهولة لو حصل بطء أو error.
 5. **س: ليه استخدمتوا `MetricsRegistry` داخلي بدل مكتبة خارجية في T1؟**
    - **ج:** بيطلّع نفس الـ Prometheus format القياسي من غير أي dependencies زيادة في البداية، و thread-safe بـ `threading.Lock`، وسهل نضيف عليه custom gauges بعدين (زي عدد الـ UP nodes والـ replication tasks).
+
+---
+
+## T2 — خدمة الهوية والصلاحيات (Auth Service)
+
+### إيه اللي اتبنى؟
+- قاعدة بيانات خاصة بخدمة Auth فيها جدولين مطابقين للـ spec:
+  - `users(id, name, email UNIQUE, password_hash, role, created_at)` مع `CHECK (role IN ('user','admin'))`.
+  - `refresh_tokens(id, user_id FK, token_hash UNIQUE, expires_at)` مع `ON DELETE CASCADE`.
+- Endpoints كاملة:
+  - `POST /auth/register`: يسجّل مستخدم جديد، يعمل hash للباسورد بـ `bcrypt`، ويرجّع `user_id` و `token` (JWT) و `refresh_token`.
+  - `POST /auth/login`: يتحقق من الإيميل والباسورد بـ `bcrypt.checkpw` ويرجّع session جديدة.
+  - `POST /auth/refresh`: يعمل **rotation** للـ refresh token جوه transaction بقفل صف (`SELECT ... FOR UPDATE` على Postgres) بحيث التوكن القديم يتلغي فورًا.
+  - `GET /auth/verify`: يتحقق من `Authorization: Bearer <jwt>` ويرجّع `user_id`, `email`, `role`.
+- `/ready` دلوقتي بيتحقق فعليًا من الداتابيز بـ `SELECT 1`.
+
+### بيشتغل إزاي؟
+- الباسوردات بتتخزّن `bcrypt` hashed مع random salt.
+- الـ refresh token العشوائي (عالي العشوائية 48 bytes) بيتخزّن في الداتابيز كـ SHA-256 hash بس؛ فلو حد سرق الداتابيز ميقدرش يستخدمه.
+- الـ access token عبارة عن JWT موقّع بـ `HS256` ومدة صلاحيته قصيرة (`ACCESS_TOKEN_EXPIRE_MINUTES`).
+
+### أسئلة مناقشة متوقعة وإجاباتها
+1. **س: ليه استخدمتوا `bcrypt` للباسورد لكن SHA-256 للـ refresh token؟**
+   - **ج:** الباسوردات قصيرة وممكن تتخمن (brute-force)، فبنحتاج خوارزمية بطيئة متعمدة زي `bcrypt`. أما الـ refresh token فمولّد عشوائيًا بـ `secrets.token_urlsafe(48)` (حوالي 384 بت إنتروبي)، فـ SHA-256 آمن ضد التخمين وبيسمح بالبحث السريع بالـ index من غير ما نلف على كل الصفوف.
+2. **س: إيه فايدة الـ Refresh Token Rotation مع `FOR UPDATE`؟**
+   - **ج:** لما العميل يجدد التوكن، القديم بيتحذف وجديد بيتكريت في نفس الـ transaction. ومع `replicas = 2`، `FOR UPDATE` بيمنع إن طلبين متزامنين بنفس التوكن ينجحوا مرتين.
+3. **س: ليه رسالة الخطأ في `login` عامة (`Invalid email or password`)؟**
+   - **ج:** عشان نمنع User Enumeration — المهاجم ميعرفش الإيميل موجود في النظام ولا لأ.
