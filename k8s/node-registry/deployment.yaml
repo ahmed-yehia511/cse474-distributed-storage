@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: node-registry
-          image: ghcr.io/OWNER/cse474-dfs-node-registry:latest
+          image: ghcr.io/ahmed-yehia511/cse474-dfs-node-registry:latest
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8003

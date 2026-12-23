@@ -181,7 +181,7 @@ jobs:
 
           for svc in auth node-registry replication metadata; do
             kubectl apply -f "k8s/${svc}/configmap.yaml"
-            sed "s|ghcr.io/OWNER/|ghcr.io/${OWNER}/|g; s|:latest|:${{ github.sha }}|g" \
+            sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${{ github.sha }}|g" \
               "k8s/${svc}/deployment.yaml" | kubectl apply -f -
             kubectl apply -f "k8s/${svc}/service.yaml"
           done
@@ -189,7 +189,7 @@ jobs:
           kubectl apply -f k8s/storage-node/configmap.yaml
           kubectl apply -f k8s/storage-node/service-headless.yaml
           kubectl apply -f k8s/storage-node/service.yaml
-          sed "s|ghcr.io/OWNER/|ghcr.io/${OWNER}/|g; s|:latest|:${{ github.sha }}|g" \
+          sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${{ github.sha }}|g" \
             k8s/storage-node/statefulset.yaml | kubectl apply -f -
 
           for svc in auth node-registry replication metadata; do

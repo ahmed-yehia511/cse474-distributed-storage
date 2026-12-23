@@ -93,13 +93,13 @@ kubectl -n cse474-dfs scale statefulset postgres --replicas=1
 | §2 | REST-only communication | **done** | All inter-service calls use HTTP/REST (`httpx`). |
 | §2 | Own DB (no shared DB) | **partial** | One PostgreSQL container hosts 4 separate DBs + 4 users with `REVOKE ALL FROM PUBLIC` (logical isolation for 8 GB RAM constraint); storage nodes each own a separate SQLite file + volume. |
 | §2 | `GET /health` & `GET /ready` | **done** | Implemented in `templates/service_common.py`, synced to all 5 services; `/ready` checks DB connectivity. |
-| §2 | Containerized (Dockerfile per service) | **done** | `services/<name>/Dockerfile` (`python:3.12-slim`, non-root). Image build **not run locally** (Docker not installed). |
-| §2 | K8s deployment files (`replicas=2`, storage StatefulSet `replicas=3` + PVC) | **done** | `k8s/` manifests created. Live Minikube apply **not run locally** (Minikube/kubectl not installed). |
-| §2 | Unit tests & API docs | **done** | Pytest suites for all 5 services pass; `docs/API.md` + FastAPI `/docs`. |
+| §2 | Containerized (Dockerfile per service) | **done** | All 5 standalone `Dockerfile`s built cleanly with Docker `29.10.2` and ran under Compose `v5.8.1`. |
+| §2 | K8s deployment files (`replicas=2`, storage StatefulSet `replicas=3` + PVC) | **done** | `k8s/` manifests updated with lowercase `ghcr.io/ahmed-yehia511/...` image names. Live cluster apply blocked by Minikube v1.39.0 `DRV_UNSUPPORTED_OS` (see Part C). |
+| §2 | Unit tests & API docs | **done** | Pytest suites for all 5 services pass (19/19); `docs/API.md` + FastAPI `/docs`. |
 | §2.1 | Per-service ERD + Sequence Diagram | **done** | `docs/SERVICES.md` (Mermaid). |
-| §2.1 | Event-Driven Architecture (2+ real systems), Collaboration, Deployment diagrams | **done** | `docs/ARCHITECTURE.md` (cites GFS/HDFS, Amazon S3, Ceph). Exported PNG/SVG images **missing** (Mermaid CLI not installed locally). |
+| §2.1 | Event-Driven Architecture (2+ real systems), Collaboration, Deployment diagrams | **done** | `docs/ARCHITECTURE.md` (cites GFS/HDFS, Amazon S3, Ceph). `mmdc` is installed; export skipped until requested. |
 | §3 | Standard JSON success/error envelope | **done** | Verified across all endpoints including 404/422/503. |
-| §4 | Prometheus `/metrics` + Grafana + JSON logs to stdout | **done** | `/metrics` live on all services; JSON stdout logs verified; `observability/` dashboard provisioned (Grafana runtime not tested locally without Docker). |
+| §4 | Prometheus `/metrics` + Grafana + JSON logs to stdout | **done** | Live-verified in Compose: Prometheus targets `up` (`storage-0` `down` when stopped), Grafana `11.1.0` healthy with provisioned dashboard auto-loaded. |
 | §5.1 | Auth Service (register, login, refresh, verify, hashed pw/refresh) | **done** | `services/auth`, bcrypt + SHA-256 refresh rotation + PyJWT (`6 passed`). |
 | §5.2 | Metadata Service (upload/list/get/download/delete + chunk replica endpoints) | **done** | `services/metadata`, 1 MB chunks, SHA-256, fallback download, owner isolation (`3 passed`). |
 | §5.3 | Storage Node (PUT/GET/DELETE, register, 5 s heartbeat, chaos endpoints) | **done** | `services/storage-node`, SQLite, atomic writes, chaos isolated from probes (`2 passed`). |
@@ -108,3 +108,58 @@ kubectl -n cse474-dfs scale statefulset postgres --replicas=1
 | §7 | CI/CD (8 stages + GHCR + Minikube + smoke test + tag + rollback) | **partial** | `.github/workflows/ci-cd.yml` complete with `simulate_failure` rollback demo; no green run yet because repo has not been pushed to GitHub. |
 | §8 | K8s demos (auto restart, readiness blocking, scaling) | **partial** | Manifests & exact commands in `docs/DEMO.md`; awaiting local Minikube or GitHub runner execution. |
 | §9 | Final demonstration commands & live proof | **partial** | Local 7-process E2E verified end-to-end (`tests/e2e_test.py --local`); Grafana & Minikube live steps await Docker/Minikube installation. |
+
+---
+
+## Part C: Real Execution Results (2026-12-23)
+
+### 1. Local 7-Process E2E (`python tests/e2e_test.py --local`) — PASSED
+- All 5 services + 3 Storage Nodes started and became `READY`.
+- Initial 3 MB chunk distribution: `{1: ['storage-0', 'storage-1'], 2: ['storage-1', 'storage-2'], 3: ['storage-0', 'storage-2']}`.
+- Download #1 SHA-256 verified: `c37e17890c309dde...`.
+- Killed `storage-0` → auto re-replicated to `{1: ['storage-1', 'storage-2'], 2: ['storage-1', 'storage-2'], 3: ['storage-1', 'storage-2']}`.
+- Integrity check: `checked_chunks: 3, healthy_chunks: 3, under_replicated_chunks: 0, corrupt_replicas: 0, missing_replicas: 0`.
+- Chaos injection (`error_rate=1.0`) returned `503` on `/objects/*` while `/health`, `/ready`, `/metrics` stayed `200`.
+
+### 2. Docker Compose Live Demo (`docker compose up --build -d`) — PASSED
+Environment: Docker Engine `29.10.2` (WSL2, `3.7 GiB` RAM available), Docker Compose `v5.8.1`.
+All 5 service images built cleanly from their standalone Dockerfiles. All 10 containers started (`postgres`, `auth`, `node-registry`, `replication`, `metadata`, `storage-0`, `storage-1`, `storage-2`, `prometheus`, `grafana`).
+
+- **PostgreSQL fix discovered during first run:** WSL2 virtual disk `fsync` during initial `initdb` exceeded 50 s, so `postgres` healthcheck in `docker-compose.yml` was updated to `start_period: 120s`, `retries: 20`.
+- **PostgreSQL DB isolation verified:**
+  ```text
+  auth_user -> metadata_db exit code: 2
+  psql: error: FATAL: permission denied for database "metadata_db"
+  DETAIL: User does not have CONNECT privilege.
+  ```
+- **3 MB upload & initial distribution:**
+  ```json
+  {"file_id": 1, "filename": "compose-3mb.bin", "size": 3145728, "chunks": 3, "replication_factor": 2, "status": "AVAILABLE"}
+  ```
+  Distribution: `{1: ['storage-0', 'storage-1'], 2: ['storage-0', 'storage-1'], 3: ['storage-0', 'storage-2']}`
+- **Download #1 SHA-256:** `3d143a5a6095a1dc90b3a0f8e42af48e5a3df423556b189e6b95672f21b312a1`
+- **Container failure (`docker compose stop storage-0`) & auto re-replication:**
+  - Healed in **16.2 s**!
+  - New distribution: `{1: ['storage-1', 'storage-2'], 2: ['storage-1', 'storage-2'], 3: ['storage-1', 'storage-2']}`
+  - Replication tasks: `(3, '3', 'storage-2', '->', 'storage-1', 'COMPLETED', 'attempts=1')`, `(2, '2', 'storage-1', '->', 'storage-2', 'COMPLETED', 'attempts=1')`, `(1, '1', 'storage-1', '->', 'storage-2', 'COMPLETED', 'attempts=1')`
+- **Download #2 (after failure) SHA-256:** `3d143a5a6095a1dc90b3a0f8e42af48e5a3df423556b189e6b95672f21b312a1` (exact match).
+- **Integrity check:** `{'checked_chunks': 3, 'healthy_chunks': 3, 'under_replicated_chunks': 0, 'corrupt_replicas': 0, 'missing_replicas': 0, 'repair_tasks_created': 0, 'issues': []}`
+- **Chaos injection (`latency_ms=300`, `error_rate=1.0` on surviving node):**
+  - `/health`: `200`, `/ready`: `200`, `/metrics`: `200`
+  - `/objects/c-1`: HTTP `503` (`510 ms`), cleared cleanly afterwards.
+- **Prometheus (`/api/v1/targets`):** `auth`, `metadata`, `node-registry`, `replication`, `storage-1`, `storage-2` all **`up`**; `storage-0` correctly **`down`**.
+- **Grafana (`/api/health` & `/api/search`):** `11.1.0` healthy (`database: ok`), provisioned dashboard **`CSE474 Distributed File Storage Overview`** loaded automatically in folder `CSE474`.
+- **Clean shutdown:** `docker compose down` completed with zero running containers before attempting Minikube.
+
+### 3. Minikube / Kubernetes Demo — BLOCKED (Environment)
+Environment: `kubectl v1.36.1`, `minikube v1.39.0` on Windows 10 Pro 22H2.
+- `minikube start --driver=docker --memory=2800 --cpus=2` failed with:
+  ```text
+  X Exiting due to DRV_UNSUPPORTED_OS: The driver 'docker' is not supported on windows/amd64
+  ```
+- `Microsoft-Hyper-V-All` is `Disabled`; `virtualbox`, `podman`, `qemu2` are not installed; `kubectl config get-contexts` is empty.
+- Per project rules, no system setting changes or extra installs were performed without approval. To run the live Kubernetes demos, choose one:
+  1. Enable **Kubernetes** inside Docker Desktop (Settings → Kubernetes → Enable Kubernetes), then run `kubectl apply` against `docker-desktop` context.
+  2. Install Linux `minikube` inside the existing WSL2 `Ubuntu` distro.
+  3. Install `kind` or a different Minikube release on Windows.
+  4. Enable Hyper-V (requires admin + reboot).

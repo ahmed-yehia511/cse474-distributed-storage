@@ -18,7 +18,7 @@ spec:
     spec:
       containers:
         - name: storage-node
-          image: ghcr.io/OWNER/cse474-dfs-storage-node:latest
+          image: ghcr.io/ahmed-yehia511/cse474-dfs-storage-node:latest
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8005

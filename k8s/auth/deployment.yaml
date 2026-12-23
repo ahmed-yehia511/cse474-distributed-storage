@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: auth
-          image: ghcr.io/OWNER/cse474-dfs-auth:latest
+          image: ghcr.io/ahmed-yehia511/cse474-dfs-auth:latest
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8001
