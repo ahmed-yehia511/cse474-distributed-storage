@@ -92,3 +92,28 @@
    - **ج:** على PostgreSQL بنستخدم `SELECT ... FOR UPDATE SKIP LOCKED`، فكل صف متقفل بـ replica واحدة بس والتانية بتعديه. وكمان خدمة Replication نفسها هتتعامل مع `node-down` بشكل idempotent.
 3. **س: ليه بتسجّلوا `notification_pending` في الداتابيز بدل ما تبعتوا HTTP وخلاص؟**
    - **ج:** لو Replication وقع لحظيًا وقت ما node وقعت، الـ event مش هتضيع — هتتخزّن وتتعاد محاولتها تلقائيًا لحد ما تنجح (at-least-once delivery).
+
+---
+
+## T4 — عقدة التخزين (Storage Node)
+
+### إيه اللي اتبنى؟
+- قاعدة بيانات SQLite محلية لكل node جوه الـ volume بتاعها:
+  - `objects(chunk_id PK, path, size, hash)`
+  - `chaos_rules(id PK, type UNIQUE, value, enabled)`
+- Endpoints للبيانات:
+  - `PUT /objects/{chunk_id}`: بيتأكد من الـ `chunk_id` (منع path traversal)، يتحقق من `X-Chunk-SHA256` لو مبعوت، ويكتب الملف **atomically** (temp file + `fsync` + `os.replace`).
+  - `GET /objects/{chunk_id}`: بيعيد حساب SHA-256 من الديسك ويقارنه بالمحفوظ في SQLite؛ لو الملف اتلعب فيه بيرجّع `500 CORRUPT_OBJECT`.
+  - `DELETE /objects/{chunk_id}`: بيحذف الملف والصف من SQLite بشكل idempotent.
+- Endpoints للـ Chaos Engineering:
+  - `POST /chaos/latency`, `POST /chaos/error-rate`, `DELETE /chaos`.
+  - الـ chaos بتتطبق **فقط** على `/objects/*`؛ الـ `/health` و `/ready` و `/metrics` مش بيتأثروا خالص.
+- Background task بتسجّل الـ node في `Node Registry` عند التشغيل وتبعت heartbeat كل 5 ثواني بحجم البيانات الفعلي (`used_bytes`).
+
+### أسئلة مناقشة متوقعة وإجاباتها
+1. **س: ليه استخدمتوا temp file + `os.replace` بدل ما تكتبوا فوق الملف مباشرة؟**
+   - **ج:** عشان نمنع partial writes — لو الـ pod وقع في نص الكتابة، الملف القديم مش هيبوظ ومش هيبقى فيه chunk ناقصة.
+2. **س: ليه الـ chaos مينفعش تأثر على `/health` أو `/ready` أو `/metrics`؟**
+   - **ج:** عشان إحنا بنختبر تعامل باقي النظام مع بطء أو أخطاء التخزين (latency/503) ومنبقاش بنفشل Prometheus scraping أو نخلي Kubernetes يقتل الـ pod قبل ما نشوف الجرافات بتتحرك.
+3. **س: لو حد عدّل byte واحد في ملف الـ chunk على الديسك إيه اللي يحصل؟**
+   - **ج:** `GET /objects/{chunk_id}` هيكتشف mismatch في SHA-256 ويرجّع `500 CORRUPT_OBJECT`، وبالتالي `Metadata` هيعمل fallback لنسخة تانية سليمة.
