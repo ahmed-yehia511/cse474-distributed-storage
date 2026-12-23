@@ -139,3 +139,29 @@
    - **ج:** عشان نوزع الـ chunks بالتساوي على الـ 3 Storage Nodes ومفيش node تتملي قبل الباقيين (load balancing).
 2. **س: إيه اللي يحصل لو فيه عقدة واحدة بس شغالة ورفعنا ملف؟**
    - **ج:** `POST /replication/plan` بيرفض يرجّع خطة ناقصة وبيرجّع `503` عشان منكتبش نسخة واحدة بس ونضحك على العميل إن الملف محفوظ بـ replication factor 2.
+
+---
+
+## T6 — خدمة البيانات الوصفية وتنسيق الملفات (Metadata Service)
+
+### إيه اللي اتبنى؟
+- قاعدة بيانات خاصة بالـ Metadata فيها 3 جداول مطابقة للـ spec:
+  - `files(id, owner_id, filename, size, status, created_at)`
+  - `chunks(id, file_id FK, chunk_no, hash, size, UNIQUE(file_id, chunk_no))`
+  - `chunk_locations(id, chunk_id FK, node_id, UNIQUE(chunk_id, node_id))`
+- الـ Endpoints للمستخدم (بتتحقق من الـ JWT عن طريق `Auth GET /auth/verify`):
+  - `POST /files`: يقطّع الملف لـ chunks بحجم 1 MB، يحسب SHA-256 لكل chunk، يطلب خطة توزيع من `Replication /replication/plan`، يرفع لكل node، ومبيخلّيش حالة الملف `AVAILABLE` غير لما **كل** chunk يكون عندها نسختين فعليتين (وإلا يعمل `FAILED` وينظّف النسخ الجزئية).
+  - `GET /files` و `GET /files/{id}`: بيعرضوا ملفات المستخدم صاحب التوكن فقط (owner isolation).
+  - `GET /files/{id}/download`: بيجيب كل chunk بالترتيب من الـ Storage Nodes الـ `UP`؛ لو نسخة فشلت أو طلعت تالفة (hash mismatch)، بيعمل fallback تلقائي للنسخة التانية.
+  - `DELETE /files/{id}`: يحذف بيانات الملف من DB وينظّف الـ chunks من الـ Storage Nodes.
+- الـ Endpoints الداخلية (محمية بـ `X-Service-Token`):
+  - `GET /chunks/{id}/replicas`, `PUT /chunks/{id}/replicas`
+  - `GET /internal/nodes/{node_id}/chunks`, `GET /internal/chunks`
+
+### أسئلة مناقشة متوقعة وإجاباتها
+1. **س: ليه الملف بياخد حالة `UPLOADING` وبعدين `AVAILABLE`؟**
+   - **ج:** عشان لو الرفع فشل في نص العملية، المستخدم ميلاقيش ملف ناقص ويفتكره سليم ومكتمل.
+2. **س: ليه لو مستخدم تاني حاول يقرأ ملف مش بتاعه رجعتوا `404` مش `403`؟**
+   - **ج:** عشان منكشفش إن الـ `file_id` ده موجود أصلاً لمستخدم تاني (anti-enumeration).
+3. **س: إيه اللي يحصل لو نسخة من chunk باظت وقت التحميل؟**
+   - **ج:** `Metadata` بيتحقق من SHA-256 لكل chunk وقت الـ download؛ لو فشل أو الـ node وقعت، بينقل تلقائيًا للنسخة التانية في `chunk_locations`.
