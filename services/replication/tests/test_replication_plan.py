@@ -90,3 +90,17 @@ def test_plan_requires_service_token(tmp_path: Path):
     with TestClient(app) as client:
         resp = client.post("/replication/plan", json={"chunk_id": 1, "size": 10})
         assert resp.status_code == 401
+
+
+def test_startup_fails_without_service_token(tmp_path: Path):
+    import pytest
+
+    cfg = Settings(
+        database_url=f"sqlite:///{tmp_path / 'rep_bad.db'}",
+        internal_service_token="",
+        enable_background_worker=False,
+    )
+    app = create_app(cfg)
+    with pytest.raises(RuntimeError, match="INTERNAL_SERVICE_TOKEN"):
+        with TestClient(app):
+            pass

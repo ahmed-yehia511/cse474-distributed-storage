@@ -12,7 +12,7 @@ class Settings:
     version: str = "0.2.0"
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
     database_url: str = os.getenv("DATABASE_URL", "sqlite:///./auth.db")
-    jwt_secret: str = os.getenv("JWT_SECRET", "dev-only-change-me-in-production-32bytes!")
+    jwt_secret: str = os.getenv("JWT_SECRET", "")
     jwt_algorithm: str = os.getenv("JWT_ALGORITHM", "HS256")
     access_token_expire_minutes: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
     refresh_token_expire_days: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
@@ -26,7 +26,7 @@ def load_settings() -> Settings:
         version="0.2.0",
         log_level=os.getenv("LOG_LEVEL", "INFO"),
         database_url=os.getenv("DATABASE_URL", "sqlite:///./auth.db"),
-        jwt_secret=os.getenv("JWT_SECRET", "dev-only-change-me-in-production-32bytes!"),
+        jwt_secret=os.getenv("JWT_SECRET", ""),
         jwt_algorithm=os.getenv("JWT_ALGORITHM", "HS256"),
         access_token_expire_minutes=int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30")),
         refresh_token_expire_days=int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7")),

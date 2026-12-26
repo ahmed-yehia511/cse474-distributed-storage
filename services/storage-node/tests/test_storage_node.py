@@ -118,3 +118,16 @@ def test_chaos_latency_and_error_rate_do_not_affect_probes(storage_client):
     ok_resp = client.get("/objects/c1", headers=HEADERS)
     assert ok_resp.status_code == 200
     assert ok_resp.content == data
+
+
+def test_startup_fails_without_service_token(tmp_path: Path):
+    cfg = Settings(
+        data_dir=str(tmp_path / "bad_node"),
+        node_name="storage-0",
+        internal_service_token="",
+        enable_registry_sync=False,
+    )
+    app = create_app(cfg)
+    with pytest.raises(RuntimeError, match="INTERNAL_SERVICE_TOKEN"):
+        with TestClient(app):
+            pass

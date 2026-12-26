@@ -62,9 +62,7 @@ def _serialize_node(node: StorageNodeRecord) -> dict[str, Any]:
 
 
 def _require_service_token(cfg: Settings, provided_token: str | None) -> None:
-    if not cfg.internal_service_token:
-        return
-    if not provided_token or not hmac.compare_digest(
+    if not cfg.internal_service_token or not provided_token or not hmac.compare_digest(
         provided_token, cfg.internal_service_token
     ):
         raise AppError("UNAUTHORIZED_SERVICE", "Invalid or missing service token.", status_code=401)
@@ -222,6 +220,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if not cfg.internal_service_token or not cfg.internal_service_token.strip():
+            raise RuntimeError("INTERNAL_SERVICE_TOKEN must be set and non-empty.")
         init_db(engine)
         stop_event = asyncio.Event()
         task: asyncio.Task[None] | None = None

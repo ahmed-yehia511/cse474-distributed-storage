@@ -159,3 +159,15 @@ def test_background_detector_marks_silent_fake_node_down(tmp_path: Path):
 
         metrics = client.get("/metrics").text
         assert 'storage_nodes_down{service="node-registry"} 1' in metrics
+
+
+def test_startup_fails_without_service_token(tmp_path: Path):
+    cfg = Settings(
+        database_url=f"sqlite:///{tmp_path / 'reg_bad.db'}",
+        internal_service_token="",
+        enable_background_detector=False,
+    )
+    app = create_app(cfg)
+    with pytest.raises(RuntimeError, match="INTERNAL_SERVICE_TOKEN"):
+        with TestClient(app):
+            pass

@@ -45,9 +45,9 @@ class ErrorRateChaosRequest(BaseModel):
 
 
 def _require_service_token(cfg: Settings, provided: str | None) -> None:
-    if not cfg.internal_service_token:
-        return
-    if not provided or not hmac.compare_digest(provided, cfg.internal_service_token):
+    if not cfg.internal_service_token or not provided or not hmac.compare_digest(
+        provided, cfg.internal_service_token
+    ):
         raise AppError("UNAUTHORIZED_SERVICE", "Invalid or missing service token.", status_code=401)
 
 
@@ -200,6 +200,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if not cfg.internal_service_token or not cfg.internal_service_token.strip():
+            raise RuntimeError("INTERNAL_SERVICE_TOKEN must be set and non-empty.")
         init_db(engine)
         stop_event = asyncio.Event()
         task: asyncio.Task[None] | None = None

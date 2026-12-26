@@ -258,3 +258,14 @@ def test_upload_file_does_not_block_event_loop(tmp_path: Path):
                 assert up_resp.json()["data"]["status"] == "AVAILABLE"
 
     asyncio.run(scenario())
+
+
+def test_startup_fails_without_service_token(tmp_path: Path):
+    cfg = Settings(
+        database_url=f"sqlite:///{tmp_path / 'meta_bad.db'}",
+        internal_service_token="",
+    )
+    app = create_app(cfg)
+    with pytest.raises(RuntimeError, match="INTERNAL_SERVICE_TOKEN"):
+        with TestClient(app):
+            pass

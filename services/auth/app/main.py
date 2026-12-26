@@ -111,6 +111,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if not cfg.jwt_secret or not cfg.jwt_secret.strip():
+            raise RuntimeError("JWT_SECRET must be set and non-empty.")
+        if not cfg.internal_service_token or not cfg.internal_service_token.strip():
+            raise RuntimeError("INTERNAL_SERVICE_TOKEN must be set and non-empty.")
         init_db(engine)
         yield
         engine.dispose()

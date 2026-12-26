@@ -32,6 +32,7 @@ def auth_client(tmp_path: Path):
     settings = Settings(
         database_url=f"sqlite:///{db_file}",
         jwt_secret="test-secret-key-at-least-32-bytes-long",
+        internal_service_token="test-service-token",
         jwt_algorithm="HS256",
         access_token_expire_minutes=30,
         refresh_token_expire_days=7,
@@ -184,3 +185,28 @@ def test_ready_checks_database(auth_client):
     resp = client.get("/ready")
     assert resp.status_code == 200
     assert resp.json()["data"]["checks"]["database"]["ok"] is True
+
+
+def test_startup_fails_with_empty_secrets(tmp_path: Path):
+    db_file = tmp_path / "auth_bad.db"
+    app_no_jwt = create_app(
+        Settings(
+            database_url=f"sqlite:///{db_file}",
+            jwt_secret="",
+            internal_service_token="test-service-token",
+        )
+    )
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        with TestClient(app_no_jwt):
+            pass
+
+    app_no_svc = create_app(
+        Settings(
+            database_url=f"sqlite:///{db_file}",
+            jwt_secret="valid-jwt-secret-key-32-bytes-long",
+            internal_service_token="   ",
+        )
+    )
+    with pytest.raises(RuntimeError, match="INTERNAL_SERVICE_TOKEN"):
+        with TestClient(app_no_svc):
+            pass
