@@ -143,6 +143,9 @@ jobs:
           memory: 4096
           cpus: 2
       - name: Generate ephemeral CI secrets and deploy postgres
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           INT_TOK="ci-service-$(date +%s)"
@@ -155,6 +158,14 @@ jobs:
           GRAF_PASS="ci-graf-$(date +%s)"
 
           kubectl apply -f k8s/namespace.yaml
+
+          kubectl -n "${NAMESPACE}" create secret docker-registry ghcr-pull-secret \
+            --docker-server=ghcr.io \
+            --docker-username="${GHCR_ACTOR}" \
+            --docker-password="${GHCR_TOKEN}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n "${NAMESPACE}" patch serviceaccount default \
+            -p '{"imagePullSecrets":[{"name":"ghcr-pull-secret"}]}'
 
           kubectl -n "${NAMESPACE}" create secret generic postgres-secret \
             --from-literal=POSTGRES_PASSWORD="${PG_PASS}" \

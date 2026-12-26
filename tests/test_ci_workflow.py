@@ -59,3 +59,13 @@ def test_ci_cd_rollback_deploys_previous_release_and_never_swallows_errors():
     assert "rollout undo statefulset/storage" in rollback_section
     assert "rollout status \"deployment/${svc}\"" in rollback_section
     assert "rollout status statefulset/storage" in rollback_section
+
+
+def test_ci_cd_configures_ghcr_image_pull_secret():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    deploy_section = text.split("deploy-and-smoke:", 1)[1].split("tag-release:", 1)[0]
+    assert "create secret docker-registry ghcr-pull-secret" in deploy_section
+    assert "--docker-server=ghcr.io" in deploy_section
+    assert "GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in deploy_section
+    assert "patch serviceaccount default" in deploy_section
+    assert "imagePullSecrets" in deploy_section
