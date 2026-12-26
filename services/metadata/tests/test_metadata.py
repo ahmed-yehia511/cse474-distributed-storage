@@ -190,3 +190,71 @@ def test_chunk_replica_internal_endpoints(meta_env):
     )
     assert upd.status_code == 200
     assert upd.json()["data"]["replicas"] == ["storage-1", "storage-2"]
+
+
+def test_upload_file_does_not_block_event_loop(tmp_path: Path):
+    import asyncio
+    import threading
+    import time
+
+    import httpx
+
+    upload_started = threading.Event()
+    storage: dict[str, dict[str, bytes]] = {
+        "http://storage-0:8005": {},
+        "http://storage-1:8005": {},
+    }
+
+    def slow_put(url: str, key: str, data: bytes, _digest: str, _rid: str) -> bool:
+        upload_started.set()
+        time.sleep(0.35)
+        storage[url][key] = data
+        return True
+
+    cfg = Settings(
+        database_url=f"sqlite:///{tmp_path / 'meta_async.db'}",
+        internal_service_token=TOKEN,
+        chunk_size_bytes=1024 * 1024,
+        replication_factor=2,
+    )
+    app = create_app(
+        cfg,
+        verify_jwt_fn=lambda auth, _rid: USERS[auth],
+        plan_fn=lambda _cid, _size, _rid: [
+            ("storage-0", "http://storage-0:8005"),
+            ("storage-1", "http://storage-1:8005"),
+        ],
+        list_up_nodes_fn=lambda _rid: {
+            "storage-0": "http://storage-0:8005",
+            "storage-1": "http://storage-1:8005",
+        },
+        put_object_fn=slow_put,
+        get_object_fn=lambda url, key, _rid: storage[url].get(key),
+        delete_object_fn=lambda url, key, _rid: (storage[url].pop(key, None) is not None),
+    )
+
+    async def scenario():
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                upload_task = asyncio.create_task(
+                    client.post(
+                        "/files",
+                        files={"file": ("slow.bin", b"data", "application/octet-stream")},
+                        headers={"Authorization": "Bearer user1"},
+                    )
+                )
+                # Wait until the blocking sleep is actually running
+                assert await asyncio.to_thread(upload_started.wait, 2.0)
+                t0 = time.perf_counter()
+                health = await client.get("/health")
+                health_elapsed = time.perf_counter() - t0
+                assert health.status_code == 200
+                # If upload_file blocked the event loop, /health would wait >= 0.35s
+                assert health_elapsed < 0.25, f"/health blocked for {health_elapsed:.3f}s"
+
+                up_resp = await upload_task
+                assert up_resp.status_code == 201
+                assert up_resp.json()["data"]["status"] == "AVAILABLE"
+
+    asyncio.run(scenario())

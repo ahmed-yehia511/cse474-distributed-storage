@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 from collections.abc import Callable
@@ -243,15 +244,14 @@ def create_app(
             raise AppError("FILE_NOT_FOUND", f"File {file_id} not found.", status_code=404)
         return record
 
-    @app.post("/files", tags=["files"])
-    async def upload_file(
-        request: Request,
-        file: UploadFile = File(...),  # noqa: B008
-        authorization: str | None = Header(default=None),
-    ):
-        req_id = get_request_id(request)
+    def _store_uploaded_file(
+        *,
+        authorization: str | None,
+        raw_bytes: bytes,
+        filename: str,
+        req_id: str,
+    ) -> dict[str, Any]:
         user = _authenticate_user(authorization, req_id)
-        raw_bytes = await file.read()
         total_size = len(raw_bytes)
         if total_size == 0:
             raise AppError("EMPTY_FILE", "Cannot upload an empty file.", status_code=400)
@@ -262,14 +262,14 @@ def create_app(
                 status_code=413,
             )
 
-        filename = (file.filename or "upload.bin").strip() or "upload.bin"
+        clean_name = (filename or "upload.bin").strip() or "upload.bin"
         chunk_size = cfg.chunk_size_bytes
         slices = [raw_bytes[i : i + chunk_size] for i in range(0, total_size, chunk_size)]
 
         with session_factory() as db:
             file_rec = FileRecord(
                 owner_id=int(user["user_id"]),
-                filename=filename[:255],
+                filename=clean_name[:255],
                 size=total_size,
                 status="UPLOADING",
             )
@@ -343,19 +343,31 @@ def create_app(
             rec.status = "AVAILABLE"
             db.commit()
 
-        return success_response(
-            cfg.service_name,
-            {
-                "file_id": file_id,
-                "filename": filename,
-                "size": total_size,
-                "chunks": len(slices),
-                "replication_factor": cfg.replication_factor,
-                "status": "AVAILABLE",
-            },
-            req_id,
-            status_code=201,
+        return {
+            "file_id": file_id,
+            "filename": clean_name,
+            "size": total_size,
+            "chunks": len(slices),
+            "replication_factor": cfg.replication_factor,
+            "status": "AVAILABLE",
+        }
+
+    @app.post("/files", tags=["files"])
+    async def upload_file(
+        request: Request,
+        file: UploadFile = File(...),  # noqa: B008
+        authorization: str | None = Header(default=None),
+    ):
+        req_id = get_request_id(request)
+        raw_bytes = await file.read()
+        result = await asyncio.to_thread(
+            _store_uploaded_file,
+            authorization=authorization,
+            raw_bytes=raw_bytes,
+            filename=file.filename or "upload.bin",
+            req_id=req_id,
         )
+        return success_response(cfg.service_name, result, req_id, status_code=201)
 
     @app.get("/files", tags=["files"])
     def list_files(
