@@ -19,6 +19,9 @@ class Settings:
     http_timeout_seconds: float = float(os.getenv("HTTP_TIMEOUT_SECONDS", "5"))
     worker_interval_seconds: float = float(os.getenv("WORKER_INTERVAL_SECONDS", "2"))
     task_max_attempts: int = int(os.getenv("TASK_MAX_ATTEMPTS", "5"))
+    task_in_progress_timeout_seconds: float = float(
+        os.getenv("TASK_IN_PROGRESS_TIMEOUT_SECONDS", "60")
+    )
     enable_background_worker: bool = (
         os.getenv("ENABLE_BACKGROUND_WORKER", "true").lower() == "true"
     )
@@ -37,6 +40,9 @@ def load_settings() -> Settings:
         http_timeout_seconds=float(os.getenv("HTTP_TIMEOUT_SECONDS", "5")),
         worker_interval_seconds=float(os.getenv("WORKER_INTERVAL_SECONDS", "2")),
         task_max_attempts=int(os.getenv("TASK_MAX_ATTEMPTS", "5")),
+        task_in_progress_timeout_seconds=float(
+            os.getenv("TASK_IN_PROGRESS_TIMEOUT_SECONDS", "60")
+        ),
         enable_background_worker=(
             os.getenv("ENABLE_BACKGROUND_WORKER", "true").lower() == "true"
         ),

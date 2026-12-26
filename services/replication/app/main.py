@@ -7,7 +7,7 @@ import hashlib
 import hmac
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -249,6 +249,55 @@ def _enqueue_task_idempotent(
     return task
 
 
+def reclaim_stale_tasks(
+    *,
+    engine: Any,
+    session_factory: Any,
+    cfg: Settings,
+    logger: Any,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Reset IN_PROGRESS tasks older than task_in_progress_timeout_seconds (or fail if maxed)."""
+    current = now or datetime.now(UTC)
+    cutoff = current - timedelta(seconds=cfg.task_in_progress_timeout_seconds)
+    counts = {"reclaimed": 0, "failed": 0}
+
+    with session_factory() as db:
+        stmt = select(ReplicationTask).where(
+            ReplicationTask.status == "IN_PROGRESS",
+            ReplicationTask.updated_at < cutoff,
+        )
+        if engine.dialect.name != "sqlite":
+            stmt = stmt.with_for_update(skip_locked=True)
+        stale_tasks = list(db.execute(stmt).scalars().all())
+        for task in stale_tasks:
+            task.updated_at = current
+            if int(task.attempts) >= cfg.task_max_attempts:
+                task.status = "FAILED"
+                task.last_error = "Task timed out while IN_PROGRESS (max attempts reached)."
+                counts["failed"] += 1
+                logger.error(
+                    "Stuck replication task exceeded max attempts; marked FAILED",
+                    extra={
+                        "event": "replication_task_timeout_failed",
+                        "details": {"task_id": task.id, "attempts": int(task.attempts)},
+                    },
+                )
+            else:
+                task.status = "PENDING"
+                task.last_error = "Reclaimed after IN_PROGRESS timeout."
+                counts["reclaimed"] += 1
+                logger.warning(
+                    "Reclaimed stuck IN_PROGRESS replication task",
+                    extra={
+                        "event": "replication_task_reclaimed",
+                        "details": {"task_id": task.id, "attempts": int(task.attempts)},
+                    },
+                )
+        db.commit()
+    return counts
+
+
 def process_pending_tasks(
     *,
     engine: Any,
@@ -261,8 +310,20 @@ def process_pending_tasks(
     logger: Any,
     limit: int = 20,
 ) -> dict[str, int]:
-    """Claim pending replication tasks safely (SKIP LOCKED on Postgres) and execute them."""
-    stats = {"processed": 0, "completed": 0, "retried": 0, "failed": 0}
+    """Reclaim stale tasks, then claim pending tasks safely (SKIP LOCKED) and execute them."""
+    reclaim_counts = reclaim_stale_tasks(
+        engine=engine,
+        session_factory=session_factory,
+        cfg=cfg,
+        logger=logger,
+    )
+    stats = {
+        "reclaimed": reclaim_counts["reclaimed"],
+        "processed": 0,
+        "completed": 0,
+        "retried": 0,
+        "failed": reclaim_counts["failed"],
+    }
 
     claimed: list[dict[str, Any]] = []
     with session_factory() as db:

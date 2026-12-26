@@ -166,3 +166,118 @@ def test_integrity_check_detects_corruption_and_queues_repair(tmp_path: Path):
         app.state.run_worker_once()
         assert storage["http://storage-2:8005"]["c-5"] == good_data
         assert replicas_state[5] == {"storage-0", "storage-2"}
+
+
+def test_reclaims_stale_in_progress_tasks_and_respects_max_attempts(tmp_path: Path):
+    from datetime import UTC, datetime, timedelta
+
+    from app.db import ReplicationTask
+    from sqlalchemy import select
+
+    chunk_data = b"reclaimed chunk bytes"
+    chunk_hash = hashlib.sha256(chunk_data).hexdigest()
+    storage: dict[str, dict[str, bytes]] = {
+        "http://storage-0:8005": {"c-42": chunk_data, "c-43": chunk_data, "c-44": chunk_data},
+        "http://storage-2:8005": {},
+    }
+    replicas_state: dict[int, set[str]] = {
+        42: {"storage-0", "storage-1"},
+        43: {"storage-0", "storage-1"},
+        44: {"storage-0", "storage-1"},
+    }
+    up_nodes = [
+        {"name": "storage-0", "base_url": "http://storage-0:8005", "used_bytes": 100},
+        {"name": "storage-2", "base_url": "http://storage-2:8005", "used_bytes": 0},
+    ]
+
+    def update_replicas(cid: int, add_nodes: list[str], remove_nodes: list[str]) -> bool:
+        replicas_state[cid].difference_update(remove_nodes)
+        replicas_state[cid].update(add_nodes)
+        return True
+
+    cfg = Settings(
+        database_url=f"sqlite:///{tmp_path / 'rep_stale.db'}",
+        internal_service_token=TOKEN,
+        default_replication_factor=2,
+        task_max_attempts=3,
+        task_in_progress_timeout_seconds=30.0,
+        enable_background_worker=False,
+    )
+    app = create_app(
+        cfg,
+        fetch_up_nodes_fn=lambda: up_nodes,
+        update_replicas_fn=update_replicas,
+        get_object_fn=lambda url, key: storage[url].get(key),
+        put_object_fn=lambda url, key, d, _h: (storage[url].__setitem__(key, d) is None),
+    )
+    with TestClient(app):
+        old_time = datetime.now(UTC) - timedelta(seconds=120)
+        fresh_time = datetime.now(UTC) - timedelta(seconds=2)
+        with app.state.session_factory() as db:
+            # 1) Stale & retryable -> reclaimed and completed
+            db.add(
+                ReplicationTask(
+                    chunk_id="42",
+                    source_node="storage-0",
+                    target_node="storage-2",
+                    replace_node="storage-1",
+                    expected_hash=chunk_hash,
+                    status="IN_PROGRESS",
+                    attempts=1,
+                    created_at=old_time,
+                    updated_at=old_time,
+                )
+            )
+            # 2) Fresh IN_PROGRESS -> must NOT be reclaimed
+            db.add(
+                ReplicationTask(
+                    chunk_id="43",
+                    source_node="storage-0",
+                    target_node="storage-2",
+                    replace_node="storage-1",
+                    expected_hash=chunk_hash,
+                    status="IN_PROGRESS",
+                    attempts=1,
+                    created_at=fresh_time,
+                    updated_at=fresh_time,
+                )
+            )
+            # 3) Stale & already at max_attempts -> marked FAILED
+            db.add(
+                ReplicationTask(
+                    chunk_id="44",
+                    source_node="storage-0",
+                    target_node="storage-2",
+                    replace_node="storage-1",
+                    expected_hash=chunk_hash,
+                    status="IN_PROGRESS",
+                    attempts=3,
+                    created_at=old_time,
+                    updated_at=old_time,
+                )
+            )
+            db.commit()
+
+        stats = app.state.run_worker_once()
+        assert stats["reclaimed"] == 1
+        assert stats["completed"] == 1
+        assert stats["failed"] == 1
+
+        with app.state.session_factory() as db:
+            t42 = db.execute(
+                select(ReplicationTask).where(ReplicationTask.chunk_id == "42")
+            ).scalar_one()
+            t43 = db.execute(
+                select(ReplicationTask).where(ReplicationTask.chunk_id == "43")
+            ).scalar_one()
+            t44 = db.execute(
+                select(ReplicationTask).where(ReplicationTask.chunk_id == "44")
+            ).scalar_one()
+            assert t42.status == "COMPLETED"
+            assert t42.attempts == 2
+            assert t43.status == "IN_PROGRESS"
+            assert t44.status == "FAILED"
+            assert "timed out" in (t44.last_error or "").lower()
+
+        assert storage["http://storage-2:8005"]["c-42"] == chunk_data
+        assert replicas_state[42] == {"storage-0", "storage-2"}
