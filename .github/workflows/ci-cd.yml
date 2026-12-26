@@ -118,15 +118,33 @@ jobs:
     if: github.event_name != 'pull_request'
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Resolve previous release tag
+        id: prev_release
+        run: |
+          PREV_TAG=$(git tag --list 'v*' --sort=-version:refname | head -n 1)
+          if [ -z "${PREV_TAG}" ]; then
+            echo "First run: no previous release tag found."
+            echo "has_prev=false" >> "$GITHUB_OUTPUT"
+            echo "prev_tag=" >> "$GITHUB_OUTPUT"
+            echo "prev_sha=" >> "$GITHUB_OUTPUT"
+          else
+            PREV_SHA=$(git rev-list -n 1 "${PREV_TAG}")
+            echo "Found previous release ${PREV_TAG} (${PREV_SHA})"
+            echo "has_prev=true" >> "$GITHUB_OUTPUT"
+            echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+            echo "prev_sha=${PREV_SHA}" >> "$GITHUB_OUTPUT"
+          fi
       - name: Start Minikube
         uses: medyagh/setup-minikube@latest
         with:
           kubernetes-version: stable
           memory: 4096
           cpus: 2
-      - name: Generate ephemeral CI secrets and apply manifests
+      - name: Generate ephemeral CI secrets and deploy postgres
         run: |
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          set -euo pipefail
           INT_TOK="ci-service-$(date +%s)"
           JWT_SEC="ci-jwt-secret-$(date +%s)-padding-to-32-bytes"
           PG_PASS="ci-pg-$(date +%s)"
@@ -179,6 +197,42 @@ jobs:
           kubectl apply -f k8s/postgres/deployment.yaml
           kubectl -n "${NAMESPACE}" rollout status statefulset/postgres --timeout=120s
 
+      - name: Deploy previous released images first (baseline revision for rollback)
+        if: steps.prev_release.outputs.has_prev == 'true'
+        run: |
+          set -euo pipefail
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          PREV_SHA="${{ steps.prev_release.outputs.prev_sha }}"
+          echo "Deploying previous release images (${PREV_SHA}) as rollback baseline..."
+
+          for svc in auth node-registry replication metadata; do
+            kubectl apply -f "k8s/${svc}/configmap.yaml"
+            sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${PREV_SHA}|g" \
+              "k8s/${svc}/deployment.yaml" | kubectl apply -f -
+            kubectl apply -f "k8s/${svc}/service.yaml"
+          done
+
+          kubectl apply -f k8s/storage-node/configmap.yaml
+          kubectl apply -f k8s/storage-node/service-headless.yaml
+          kubectl apply -f k8s/storage-node/service.yaml
+          sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${PREV_SHA}|g" \
+            k8s/storage-node/statefulset.yaml | kubectl apply -f -
+
+          for svc in auth node-registry replication metadata; do
+            kubectl -n "${NAMESPACE}" rollout status "deployment/${svc}" --timeout=150s
+          done
+          kubectl -n "${NAMESPACE}" rollout status statefulset/storage --timeout=180s
+
+      - name: Deploy new images
+        run: |
+          set -euo pipefail
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          if [ "${{ steps.prev_release.outputs.has_prev }}" != "true" ]; then
+            echo "First run (no previous release tag): deploying ${{ github.sha }} as initial revision."
+          else
+            echo "Upgrading from ${{ steps.prev_release.outputs.prev_sha }} to ${{ github.sha }}..."
+          fi
+
           for svc in auth node-registry replication metadata; do
             kubectl apply -f "k8s/${svc}/configmap.yaml"
             sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${{ github.sha }}|g" \
@@ -199,6 +253,7 @@ jobs:
 
       - name: Smoke Test
         run: |
+          set -euo pipefail
           if [ "${{ inputs.simulate_failure }}" = "true" ]; then
             echo "Simulating smoke test failure to demonstrate rollback!"
             exit 1
@@ -211,18 +266,28 @@ jobs:
             sleep 2
             curl -sf "http://127.0.0.1:${port}/health" | grep -q '"success":true'
             curl -sf "http://127.0.0.1:${port}/ready" | grep -q '"success":true'
-            kill "${PF_PID}" || true
+            if kill -0 "${PF_PID}" 2>/dev/null; then kill "${PF_PID}"; fi
           done
           echo "All Kubernetes smoke tests passed!"
 
       - name: Automatic Rollback on Failure
         if: failure()
         run: |
-          echo "Deployment or smoke test failed — rolling back!"
+          set -euo pipefail
+          if [ "${{ steps.prev_release.outputs.has_prev }}" != "true" ]; then
+            echo "No previous release revision exists to roll back to (first run)."
+            kubectl -n "${NAMESPACE}" get pods -o wide
+            exit 1
+          fi
+          echo "Deployment or smoke test failed — rolling back to ${{ steps.prev_release.outputs.prev_tag }}..."
           for svc in auth node-registry replication metadata; do
-            kubectl -n "${NAMESPACE}" rollout undo "deployment/${svc}" || true
+            kubectl -n "${NAMESPACE}" rollout undo "deployment/${svc}"
           done
-          kubectl -n "${NAMESPACE}" rollout undo statefulset/storage || true
+          kubectl -n "${NAMESPACE}" rollout undo statefulset/storage
+          for svc in auth node-registry replication metadata; do
+            kubectl -n "${NAMESPACE}" rollout status "deployment/${svc}" --timeout=150s
+          done
+          kubectl -n "${NAMESPACE}" rollout status statefulset/storage --timeout=180s
           kubectl -n "${NAMESPACE}" get pods -o wide
 
   # Stage 8: Tag Release
