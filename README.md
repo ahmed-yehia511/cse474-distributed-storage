@@ -67,4 +67,3 @@ kubectl -n cse474-dfs get pods -o wide
 - [System Architecture, Collaboration & Deployment Diagrams](docs/ARCHITECTURE.md)
 - [Per-Service ERDs & Sequence Diagrams](docs/SERVICES.md)
 - [Demo Script & Spec Audit](docs/DEMO.md)
-- [Egyptian Arabic Explanation & Defense Q&A](docs/EXPLAIN.md)
