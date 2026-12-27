@@ -219,20 +219,46 @@ jobs:
 
           for svc in auth node-registry replication metadata; do
             kubectl apply -f "k8s/${svc}/configmap.yaml"
-            sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${PREV_SHA}|g" \
-              "k8s/${svc}/deployment.yaml" | kubectl apply -f -
-            kubectl -n "${NAMESPACE}" patch "deployment/${svc}" --type='merge' \
-              -p "{\"metadata\":{\"annotations\":{\"kubernetes.io/change-cause\":\"baseline ${PREV_TAG} (${PREV_SHA})\"}},\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"deploy.cse474.io/revision\":\"baseline-${PREV_TAG}\"}}}}}"
             kubectl apply -f "k8s/${svc}/service.yaml"
+            python3 - "k8s/${svc}/deployment.yaml" "${OWNER}" "${PREV_SHA}" "baseline ${PREV_TAG} (${PREV_SHA})" "baseline-${PREV_TAG}" <<'PY' | kubectl apply -f -
+          import sys
+          path, owner, sha, cause, rev = sys.argv[1:]
+          txt = open(path, encoding="utf-8").read()
+          txt = txt.replace("ghcr.io/ahmed-yehia511/", f"ghcr.io/{owner}/").replace(":latest", f":{sha}")
+          txt = txt.replace(
+              "  labels:\n",
+              f"  annotations:\n    kubernetes.io/change-cause: \"{cause}\"\n  labels:\n",
+              1,
+          )
+          txt = txt.replace(
+              "      labels:\n",
+              f"      annotations:\n        deploy.cse474.io/revision: \"{rev}\"\n      labels:\n",
+              1,
+          )
+          sys.stdout.write(txt)
+          PY
           done
 
           kubectl apply -f k8s/storage-node/configmap.yaml
           kubectl apply -f k8s/storage-node/service-headless.yaml
           kubectl apply -f k8s/storage-node/service.yaml
-          sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${PREV_SHA}|g" \
-            k8s/storage-node/statefulset.yaml | kubectl apply -f -
-          kubectl -n "${NAMESPACE}" patch statefulset/storage --type='merge' \
-            -p "{\"metadata\":{\"annotations\":{\"kubernetes.io/change-cause\":\"baseline ${PREV_TAG} (${PREV_SHA})\"}},\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"deploy.cse474.io/revision\":\"baseline-${PREV_TAG}\"}}}}}"
+          python3 - "k8s/storage-node/statefulset.yaml" "${OWNER}" "${PREV_SHA}" "baseline ${PREV_TAG} (${PREV_SHA})" "baseline-${PREV_TAG}" <<'PY' | kubectl apply -f -
+          import sys
+          path, owner, sha, cause, rev = sys.argv[1:]
+          txt = open(path, encoding="utf-8").read()
+          txt = txt.replace("ghcr.io/ahmed-yehia511/", f"ghcr.io/{owner}/").replace(":latest", f":{sha}")
+          txt = txt.replace(
+              "  labels:\n",
+              f"  annotations:\n    kubernetes.io/change-cause: \"{cause}\"\n  labels:\n",
+              1,
+          )
+          txt = txt.replace(
+              "      labels:\n",
+              f"      annotations:\n        deploy.cse474.io/revision: \"{rev}\"\n      labels:\n",
+              1,
+          )
+          sys.stdout.write(txt)
+          PY
 
           for svc in auth node-registry replication metadata; do
             kubectl -n "${NAMESPACE}" rollout status "deployment/${svc}" --timeout=150s
@@ -251,20 +277,46 @@ jobs:
 
           for svc in auth node-registry replication metadata; do
             kubectl apply -f "k8s/${svc}/configmap.yaml"
-            sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${{ github.sha }}|g" \
-              "k8s/${svc}/deployment.yaml" | kubectl apply -f -
-            kubectl -n "${NAMESPACE}" patch "deployment/${svc}" --type='merge' \
-              -p "{\"metadata\":{\"annotations\":{\"kubernetes.io/change-cause\":\"deploy ${{ github.sha }} (run ${{ github.run_id }})\"}},\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"deploy.cse474.io/revision\":\"run-${{ github.run_id }}\"}}}}}"
             kubectl apply -f "k8s/${svc}/service.yaml"
+            python3 - "k8s/${svc}/deployment.yaml" "${OWNER}" "${{ github.sha }}" "deploy ${{ github.sha }} (run ${{ github.run_id }})" "run-${{ github.run_id }}" <<'PY' | kubectl apply -f -
+          import sys
+          path, owner, sha, cause, rev = sys.argv[1:]
+          txt = open(path, encoding="utf-8").read()
+          txt = txt.replace("ghcr.io/ahmed-yehia511/", f"ghcr.io/{owner}/").replace(":latest", f":{sha}")
+          txt = txt.replace(
+              "  labels:\n",
+              f"  annotations:\n    kubernetes.io/change-cause: \"{cause}\"\n  labels:\n",
+              1,
+          )
+          txt = txt.replace(
+              "      labels:\n",
+              f"      annotations:\n        deploy.cse474.io/revision: \"{rev}\"\n      labels:\n",
+              1,
+          )
+          sys.stdout.write(txt)
+          PY
           done
 
           kubectl apply -f k8s/storage-node/configmap.yaml
           kubectl apply -f k8s/storage-node/service-headless.yaml
           kubectl apply -f k8s/storage-node/service.yaml
-          sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${{ github.sha }}|g" \
-            k8s/storage-node/statefulset.yaml | kubectl apply -f -
-          kubectl -n "${NAMESPACE}" patch statefulset/storage --type='merge' \
-            -p "{\"metadata\":{\"annotations\":{\"kubernetes.io/change-cause\":\"deploy ${{ github.sha }} (run ${{ github.run_id }})\"}},\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"deploy.cse474.io/revision\":\"run-${{ github.run_id }}\"}}}}}"
+          python3 - "k8s/storage-node/statefulset.yaml" "${OWNER}" "${{ github.sha }}" "deploy ${{ github.sha }} (run ${{ github.run_id }})" "run-${{ github.run_id }}" <<'PY' | kubectl apply -f -
+          import sys
+          path, owner, sha, cause, rev = sys.argv[1:]
+          txt = open(path, encoding="utf-8").read()
+          txt = txt.replace("ghcr.io/ahmed-yehia511/", f"ghcr.io/{owner}/").replace(":latest", f":{sha}")
+          txt = txt.replace(
+              "  labels:\n",
+              f"  annotations:\n    kubernetes.io/change-cause: \"{cause}\"\n  labels:\n",
+              1,
+          )
+          txt = txt.replace(
+              "      labels:\n",
+              f"      annotations:\n        deploy.cse474.io/revision: \"{rev}\"\n      labels:\n",
+              1,
+          )
+          sys.stdout.write(txt)
+          PY
 
           for svc in auth node-registry replication metadata; do
             kubectl -n "${NAMESPACE}" rollout status "deployment/${svc}" --timeout=150s
@@ -318,10 +370,21 @@ jobs:
           done
           kubectl -n "${NAMESPACE}" rollout status statefulset/storage --timeout=180s
           echo "=== Image tags AFTER rollout undo ==="
+          PREV_SHA="${{ steps.prev_release.outputs.prev_sha }}"
           for svc in auth node-registry replication metadata; do
-            echo "deployment/${svc}: $(kubectl -n "${NAMESPACE}" get "deployment/${svc}" -o jsonpath='{.spec.template.spec.containers[*].image}')"
+            IMG=$(kubectl -n "${NAMESPACE}" get "deployment/${svc}" -o jsonpath='{.spec.template.spec.containers[*].image}')
+            echo "deployment/${svc}: ${IMG}"
+            case "${IMG}" in
+              *":${PREV_SHA}") ;;
+              *) echo "FAIL: deployment/${svc} rolled back to ${IMG}, expected tag :${PREV_SHA}"; exit 1 ;;
+            esac
           done
-          echo "statefulset/storage: $(kubectl -n "${NAMESPACE}" get statefulset/storage -o jsonpath='{.spec.template.spec.containers[*].image}')"
+          SIMG=$(kubectl -n "${NAMESPACE}" get statefulset/storage -o jsonpath='{.spec.template.spec.containers[*].image}')
+          echo "statefulset/storage: ${SIMG}"
+          case "${SIMG}" in
+            *":${PREV_SHA}") ;;
+            *) echo "FAIL: statefulset/storage rolled back to ${SIMG}, expected tag :${PREV_SHA}"; exit 1 ;;
+          esac
           echo "=== Verified rollback state ==="
           kubectl -n "${NAMESPACE}" get deployments,statefulsets -o wide
           kubectl -n "${NAMESPACE}" get pods -o wide
