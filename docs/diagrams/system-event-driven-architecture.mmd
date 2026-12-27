@@ -1,48 +1,42 @@
-flowchart LR
+flowchart TB
     Client["Client (User / CLI)"]
 
-    subgraph ControlPlane["Control & Metadata Plane"]
-        Auth["Auth Service\n(JWT + bcrypt)"]
-        Meta["Metadata Service\n(Chunker & Coordinator)"]
-        Reg["Node Registry\n(Heartbeat & Failure Detector)"]
-        Rep["Replication Service\n(Planner, Worker, Integrity)"]
+    subgraph ControlPlane["Control & Metadata Plane (Deployments, replicas=2 each)"]
+        direction LR
+        Auth["Auth Service\n:8001 | JWT + bcrypt"]
+        Meta["Metadata Service\n:8002 | Chunker & Coordinator"]
+        Reg["Node Registry\n:8003 | Heartbeat & Detector"]
+        Rep["Replication Service\n:8004 | Planner, Worker, Integrity"]
     end
 
-    subgraph DataPlane["Storage Data Plane (StatefulSet)"]
-        S0["storage-0\n(SQLite + PVC)"]
-        S1["storage-1\n(SQLite + PVC)"]
-        S2["storage-2\n(SQLite + PVC)"]
+    subgraph DataPlane["Storage Data Plane (StatefulSet, replicas=3)"]
+        direction LR
+        S0["storage-0\n:8005 | SQLite + PVC"]
+        S1["storage-1\n:8005 | SQLite + PVC"]
+        S2["storage-2\n:8005 | SQLite + PVC"]
     end
 
     subgraph Obs["Observability"]
-        Prom["Prometheus"]
-        Graf["Grafana"]
+        direction LR
+        Prom["Prometheus :9090\nscrapes /metrics every 5s"]
+        Graf["Grafana :3000\nprovisioned dashboard"]
     end
 
-    Client -- "REST: register/login" --> Auth
-    Client -- "REST: POST /files, GET /files/:id/download" --> Meta
-    Meta -- "REST: GET /auth/verify" --> Auth
-    Meta -- "REST: POST /replication/plan" --> Rep
-    Meta -- "REST: GET /nodes?status=UP" --> Reg
-    Meta -- "REST: PUT/GET/DELETE /objects/:key" --> S0
-    Meta -- "REST: PUT/GET/DELETE /objects/:key" --> S1
-    Meta -- "REST: PUT/GET/DELETE /objects/:key" --> S2
+    Client -- "POST /auth/register, login" --> Auth
+    Client -- "POST /files\nGET /files/:id/download" --> Meta
 
-    S0 -. "REST: heartbeat (5s)" .-> Reg
-    S1 -. "REST: heartbeat (5s)" .-> Reg
-    S2 -. "REST: heartbeat (5s)" .-> Reg
+    Meta -- "GET /auth/verify" --> Auth
+    Meta -- "POST /replication/plan" --> Rep
+    Meta -- "GET /nodes?status=UP" --> Reg
 
-    Reg == "Event Notification (REST retry):\nPOST /replication/node-down" ==> Rep
-    Rep -- "REST: GET /internal/nodes/:id/chunks\nPUT /chunks/:id/replicas" --> Meta
-    Rep -- "REST: GET /nodes?status=UP" --> Reg
-    Rep -- "REST: copy chunk (GET -> PUT)" --> S1
-    Rep -- "REST: copy chunk (GET -> PUT)" --> S2
+    Reg == "Event notification (REST + retry)\nPOST /replication/node-down" ==> Rep
+    Rep -- "GET /internal/nodes/:id/chunks\nPUT /chunks/:id/replicas" --> Meta
+    Rep -- "GET /nodes?status=UP" --> Reg
 
-    Prom -. "scrape /metrics (5s)" .-> Auth
-    Prom -. "scrape /metrics (5s)" .-> Meta
-    Prom -. "scrape /metrics (5s)" .-> Reg
-    Prom -. "scrape /metrics (5s)" .-> Rep
-    Prom -. "scrape /metrics (5s)" .-> S0
-    Prom -. "scrape /metrics (5s)" .-> S1
-    Prom -. "scrape /metrics (5s)" .-> S2
-    Graf --> Prom
+    Meta -- "PUT / GET / DELETE\n/objects/:key" --> DataPlane
+    Rep -- "Copy & verify SHA-256\nGET -> PUT /objects/:key" --> DataPlane
+    DataPlane -. "Heartbeat every 5s\n(DOWN after 15s)" .-> Reg
+
+    Prom -. "scrape /metrics" .-> ControlPlane
+    Prom -. "scrape /metrics" .-> DataPlane
+    Graf -- "PromQL queries" --> Prom

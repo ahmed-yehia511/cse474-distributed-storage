@@ -3,8 +3,7 @@
 All communication between services is **REST over HTTP** as required by Spec §2.  
 Where the spec asks for an "Event-Driven" view, we represent failure/recovery notifications **honestly**: `Node Registry` detects a missed heartbeat (15 s timeout), persists `notification_pending = true`, and emits an at-least-once HTTP **node-down event notification** (`POST /replication/node-down`) to `Replication`, which persists durable `replication_tasks` processed asynchronously by a background worker.
 
-> **Image export note:** GitHub renders Mermaid diagrams natively. To export PNG/SVG files locally (requires Node.js + `@mermaid-js/mermaid-cli`):
-> `mmdc -i docs/ARCHITECTURE.md -o docs/exports/architecture.svg`
+> **Image export note:** GitHub renders Mermaid diagrams natively. High-resolution PNG (`mmdc -s 4`) and SVG exports live in `docs/diagrams/exports/` (sources in `docs/diagrams/*.mmd`).
 
 ---
 
@@ -12,58 +11,52 @@ Where the spec asks for an "Event-Driven" view, we represent failure/recovery no
 
 **Real-world system references:**
 1. **HDFS / Google File System (GFS):** Separates a centralized Metadata/NameNode coordinator from chunk/data nodes, splits files into fixed-size blocks/chunks, uses periodic heartbeats for failure detection, and re-replicates under-replicated blocks from surviving replicas.
-2. **Amazon S3:** Stores immutable content-addressed/checksummed objects replicated durably across independent failure domains, runs background integrity verification (scrubbing/checksum audits), and exposes clean HTTP object APIs (`PUT`/`GET`/`DELETE`).
+2. **Amazon S3:** Stores immutable, checksummed objects keyed by bucket and object key, replicated durably across independent failure domains, runs background integrity verification (checksum audits), and exposes clean HTTP object APIs (`PUT`/`GET`/`DELETE`).
 3. **Ceph (RADOS):** Uses distributed object placement rules, automated peer recovery/self-healing when an OSD goes down, and continuous scrubbing to detect silent corruption.
 
 ```mermaid
-flowchart LR
+flowchart TB
     Client["Client (User / CLI)"]
 
-    subgraph ControlPlane["Control & Metadata Plane"]
-        Auth["Auth Service\n(JWT + bcrypt)"]
-        Meta["Metadata Service\n(Chunker & Coordinator)"]
-        Reg["Node Registry\n(Heartbeat & Failure Detector)"]
-        Rep["Replication Service\n(Planner, Worker, Integrity)"]
+    subgraph ControlPlane["Control & Metadata Plane (Deployments, replicas=2 each)"]
+        direction LR
+        Auth["Auth Service\n:8001 | JWT + bcrypt"]
+        Meta["Metadata Service\n:8002 | Chunker & Coordinator"]
+        Reg["Node Registry\n:8003 | Heartbeat & Detector"]
+        Rep["Replication Service\n:8004 | Planner, Worker, Integrity"]
     end
 
-    subgraph DataPlane["Storage Data Plane (StatefulSet)"]
-        S0["storage-0\n(SQLite + PVC)"]
-        S1["storage-1\n(SQLite + PVC)"]
-        S2["storage-2\n(SQLite + PVC)"]
+    subgraph DataPlane["Storage Data Plane (StatefulSet, replicas=3)"]
+        direction LR
+        S0["storage-0\n:8005 | SQLite + PVC"]
+        S1["storage-1\n:8005 | SQLite + PVC"]
+        S2["storage-2\n:8005 | SQLite + PVC"]
     end
 
     subgraph Obs["Observability"]
-        Prom["Prometheus"]
-        Graf["Grafana"]
+        direction LR
+        Prom["Prometheus :9090\nscrapes /metrics every 5s"]
+        Graf["Grafana :3000\nprovisioned dashboard"]
     end
 
-    Client -- "REST: register/login" --> Auth
-    Client -- "REST: POST /files, GET /files/:id/download" --> Meta
-    Meta -- "REST: GET /auth/verify" --> Auth
-    Meta -- "REST: POST /replication/plan" --> Rep
-    Meta -- "REST: GET /nodes?status=UP" --> Reg
-    Meta -- "REST: PUT/GET/DELETE /objects/:key" --> S0
-    Meta -- "REST: PUT/GET/DELETE /objects/:key" --> S1
-    Meta -- "REST: PUT/GET/DELETE /objects/:key" --> S2
+    Client -- "POST /auth/register, login" --> Auth
+    Client -- "POST /files\nGET /files/:id/download" --> Meta
 
-    S0 -. "REST: heartbeat (5s)" .-> Reg
-    S1 -. "REST: heartbeat (5s)" .-> Reg
-    S2 -. "REST: heartbeat (5s)" .-> Reg
+    Meta -- "GET /auth/verify" --> Auth
+    Meta -- "POST /replication/plan" --> Rep
+    Meta -- "GET /nodes?status=UP" --> Reg
 
-    Reg == "Event Notification (REST retry):\nPOST /replication/node-down" ==> Rep
-    Rep -- "REST: GET /internal/nodes/:id/chunks\nPUT /chunks/:id/replicas" --> Meta
-    Rep -- "REST: GET /nodes?status=UP" --> Reg
-    Rep -- "REST: copy chunk (GET -> PUT)" --> S1
-    Rep -- "REST: copy chunk (GET -> PUT)" --> S2
+    Reg == "Event notification (REST + retry)\nPOST /replication/node-down" ==> Rep
+    Rep -- "GET /internal/nodes/:id/chunks\nPUT /chunks/:id/replicas" --> Meta
+    Rep -- "GET /nodes?status=UP" --> Reg
 
-    Prom -. "scrape /metrics (5s)" .-> Auth
-    Prom -. "scrape /metrics (5s)" .-> Meta
-    Prom -. "scrape /metrics (5s)" .-> Reg
-    Prom -. "scrape /metrics (5s)" .-> Rep
-    Prom -. "scrape /metrics (5s)" .-> S0
-    Prom -. "scrape /metrics (5s)" .-> S1
-    Prom -. "scrape /metrics (5s)" .-> S2
-    Graf --> Prom
+    Meta -- "PUT / GET / DELETE\n/objects/:key" --> DataPlane
+    Rep -- "Copy & verify SHA-256\nGET -> PUT /objects/:key" --> DataPlane
+    DataPlane -. "Heartbeat every 5s\n(DOWN after 15s)" .-> Reg
+
+    Prom -. "scrape /metrics" .-> ControlPlane
+    Prom -. "scrape /metrics" .-> DataPlane
+    Graf -- "PromQL queries" --> Prom
 ```
 
 ---
