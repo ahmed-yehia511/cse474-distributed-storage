@@ -51,6 +51,7 @@ jobs:
           GRAF_PASS="demo-graf-$(date +%s)"
 
           echo "INT_TOK=${INT_TOK}" >> "$GITHUB_ENV"
+          echo "GRAF_PASS=${GRAF_PASS}" >> "$GITHUB_ENV"
 
           kubectl apply -f k8s/namespace.yaml
 
@@ -120,6 +121,10 @@ jobs:
             kubectl -n "${NAMESPACE}" rollout status "deployment/${svc}" --timeout=150s
           done
           kubectl -n "${NAMESPACE}" rollout status statefulset/storage --timeout=180s
+
+          kubectl apply -f k8s/observability/monitoring.yaml
+          kubectl -n "${NAMESPACE}" rollout status deployment/prometheus --timeout=120s
+          kubectl -n "${NAMESPACE}" rollout status deployment/grafana --timeout=120s
 
           echo "=== Initial cluster state ==="
           kubectl -n "${NAMESPACE}" get deployments,statefulsets,pods,pvc,svc -o wide
@@ -404,4 +409,60 @@ jobs:
           subprocess.check_call(["kubectl", "-n", NS, "rollout", "status", "statefulset/storage", "--timeout=120s"])
           subprocess.check_call(["kubectl", "-n", NS, "get", "pods", "-l", "app=storage-node", "-o", "wide"])
           print("PASS: All K8s storage failure & re-replication assertions succeeded!")
+          PY
+
+      - name: "Proof 5: Prometheus targets & Grafana provisioned dashboard"
+        run: |
+          set -euo pipefail
+          kubectl -n "${NAMESPACE}" port-forward svc/prometheus 9090:9090 >/tmp/pf-prom.log 2>&1 &
+          PF_PROM=$!
+          kubectl -n "${NAMESPACE}" port-forward svc/grafana 3000:3000 >/tmp/pf-graf.log 2>&1 &
+          PF_GRAF=$!
+          trap 'for p in $PF_PROM $PF_GRAF; do if kill -0 "$p" 2>/dev/null; then kill "$p"; fi; done' EXIT
+          sleep 4
+
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import time
+          import urllib.request
+
+          graf_pass = os.environ["GRAF_PASS"]
+          auth_hdr = "Basic " + base64.b64encode(f"admin:{graf_pass}".encode()).decode()
+
+          # 1) Verify Prometheus targets are UP
+          deadline = time.time() + 45
+          up_jobs = set()
+          while time.time() < deadline:
+              with urllib.request.urlopen("http://127.0.0.1:9090/api/v1/targets", timeout=10) as r:
+                  targets = json.loads(r.read().decode())["data"]["activeTargets"]
+              up_jobs = {t["labels"].get("job") for t in targets if t["health"] == "up"}
+              if {"auth", "metadata", "node-registry", "replication", "storage-nodes"}.issubset(up_jobs):
+                  break
+              time.sleep(3)
+          print("Prometheus target summary:", [(t["labels"].get("job"), t["labels"].get("instance"), t["health"]) for t in targets])
+          assert {"auth", "metadata", "node-registry", "replication", "storage-nodes"}.issubset(up_jobs), f"Missing UP targets: {up_jobs}"
+          print("PASS: All 5 Prometheus scrape jobs have UP targets.")
+
+          # 2) Verify Grafana health, provisioned datasource, and provisioned dashboard
+          with urllib.request.urlopen("http://127.0.0.1:3000/api/health", timeout=10) as r:
+              health = json.loads(r.read().decode())
+          print("Grafana health:", health)
+          assert health.get("database") == "ok", health
+
+          req_ds = urllib.request.Request("http://127.0.0.1:3000/api/datasources", headers={"Authorization": auth_hdr})
+          with urllib.request.urlopen(req_ds, timeout=10) as r:
+              ds_list = json.loads(r.read().decode())
+          ds_names = [d.get("name") for d in ds_list]
+          print("Grafana datasources:", ds_names)
+          assert "Prometheus" in ds_names, ds_names
+
+          req_dash = urllib.request.Request("http://127.0.0.1:3000/api/search", headers={"Authorization": auth_hdr})
+          with urllib.request.urlopen(req_dash, timeout=10) as r:
+              dashes = json.loads(r.read().decode())
+          titles = [d.get("title") for d in dashes]
+          print("Grafana dashboards:", titles)
+          assert "CSE474 Distributed File Storage Overview" in titles, titles
+          print("PASS: Grafana datasource & dashboard auto-provisioned via ConfigMaps!")
           PY

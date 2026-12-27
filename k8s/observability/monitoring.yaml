@@ -27,6 +27,151 @@ data:
               - "storage-1.storage-headless.cse474-dfs.svc.cluster.local:8005"
               - "storage-2.storage-headless.cse474-dfs.svc.cluster.local:8005"
 ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  namespace: cse474-dfs
+data:
+  prometheus.yml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus:9090
+        isDefault: true
+        editable: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: cse474-dfs
+data:
+  dashboards.yml: |
+    apiVersion: 1
+    providers:
+      - name: CSE474 Dashboards
+        orgId: 1
+        folder: CSE474
+        type: file
+        disableDeletion: false
+        updateIntervalSeconds: 10
+        options:
+          path: /etc/grafana/provisioning/dashboards
+  cse474-overview.json: |
+    {
+      "title": "CSE474 Distributed File Storage Overview",
+      "uid": "cse474-dfs-overview",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "5s",
+      "time": { "from": "now-15m", "to": "now" },
+      "panels": [
+        {
+          "id": 1,
+          "title": "HTTP Request Rate (req/s)",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [
+            {
+              "expr": "sum by (service) (rate(http_requests_total[1m]))",
+              "legendFormat": "{{service}}",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "title": "HTTP Error Rate (4xx/5xx req/s)",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [
+            {
+              "expr": "sum by (service, status) (rate(http_errors_total[1m]))",
+              "legendFormat": "{{service}} ({{status}})",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "title": "Request Latency p95 (seconds)",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [
+            {
+              "expr": "histogram_quantile(0.95, sum by (le, service) (rate(http_request_duration_seconds_bucket[1m])))",
+              "legendFormat": "{{service}} p95",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "title": "Storage Nodes UP vs DOWN",
+          "type": "stat",
+          "gridPos": { "h": 8, "w": 6, "x": 12, "y": 8 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [
+            { "expr": "storage_nodes_up", "legendFormat": "UP", "refId": "A" },
+            { "expr": "storage_nodes_down", "legendFormat": "DOWN", "refId": "B" }
+          ]
+        },
+        {
+          "id": 5,
+          "title": "Replication Tasks by Status",
+          "type": "timeseries",
+          "gridPos": { "h": 8, "w": 6, "x": 18, "y": 8 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [
+            {
+              "expr": "replication_tasks_total",
+              "legendFormat": "{{status}}",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "title": "Storage Node Used Bytes",
+          "type": "timeseries",
+          "gridPos": { "h": 7, "w": 12, "x": 0, "y": 16 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [
+            {
+              "expr": "storage_node_used_bytes",
+              "legendFormat": "{{node}}",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "title": "Injected Chaos (Error Rate / Latency)",
+          "type": "timeseries",
+          "gridPos": { "h": 7, "w": 12, "x": 12, "y": 16 },
+          "datasource": { "type": "prometheus", "uid": "Prometheus" },
+          "targets": [
+            {
+              "expr": "storage_node_chaos_error_rate",
+              "legendFormat": "{{node}} error_rate",
+              "refId": "A"
+            },
+            {
+              "expr": "storage_node_chaos_latency_ms",
+              "legendFormat": "{{node}} latency_ms",
+              "refId": "B"
+            }
+          ]
+        }
+      ]
+    }
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -103,6 +248,13 @@ spec:
                 secretKeyRef:
                   name: grafana-secret
                   key: GF_SECURITY_ADMIN_PASSWORD
+          volumeMounts:
+            - name: grafana-datasources
+              mountPath: /etc/grafana/provisioning/datasources
+              readOnly: true
+            - name: grafana-dashboards
+              mountPath: /etc/grafana/provisioning/dashboards
+              readOnly: true
           resources:
             requests:
               cpu: 50m
@@ -110,6 +262,13 @@ spec:
             limits:
               cpu: 200m
               memory: 192Mi
+      volumes:
+        - name: grafana-datasources
+          configMap:
+            name: grafana-datasources
+        - name: grafana-dashboards
+          configMap:
+            name: grafana-dashboards
 ---
 apiVersion: v1
 kind: Service
@@ -123,13 +282,3 @@ spec:
   ports:
     - port: 3000
       targetPort: 3000
----
-# Copy to secret.yaml (git-ignored) and replace placeholder values before applying.
-apiVersion: v1
-kind: Secret
-metadata:
-  name: grafana-secret
-  namespace: cse474-dfs
-type: Opaque
-stringData:
-  GF_SECURITY_ADMIN_PASSWORD: "CHANGE_ME_GRAFANA_ADMIN"
