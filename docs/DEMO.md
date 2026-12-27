@@ -94,20 +94,20 @@ kubectl -n cse474-dfs scale statefulset postgres --replicas=1
 | §2 | Own DB (no shared DB) | **partial** | One PostgreSQL container hosts 4 separate DBs + 4 users with `REVOKE ALL FROM PUBLIC` (logical isolation for 8 GB RAM constraint); storage nodes each own a separate SQLite file + volume. |
 | §2 | `GET /health` & `GET /ready` | **done** | Implemented in `templates/service_common.py`, synced to all 5 services; `/ready` checks DB connectivity. |
 | §2 | Containerized (Dockerfile per service) | **done** | All 5 standalone `Dockerfile`s built cleanly with Docker `29.10.2` and ran under Compose `v5.8.1`. |
-| §2 | K8s deployment files (`replicas=2`, storage StatefulSet `replicas=3` + PVC) | **done** | All `k8s/` manifests intact (`Deployment replicas=2`, `StatefulSet storage replicas=3` with PVC, Service, Headless Service, ConfigMap, Secret examples, lowercase `ghcr.io/ahmed-yehia511/...`). Live cluster startup blocked on Windows 10 (see Part C). |
-| §2 | Unit tests & API docs | **done** | Pytest suites for all 5 services pass (19/19); `docs/API.md` + FastAPI `/docs`. |
+| §2 | K8s deployment files (`replicas=2`, storage StatefulSet `replicas=3` + PVC) | **done** | All `k8s/` manifests intact (`Deployment replicas=2`, `StatefulSet storage replicas=3` with PVC, Service, Headless Service, ConfigMaps incl. Grafana provisioning, Secret examples, `ghcr.io/ahmed-yehia511/...`). Live-deployed on GitHub Actions Minikube (see Part D). |
+| §2 | Unit tests & API docs | **done** | Pytest suites for all 5 services + workflow tests pass (**29/29**); `docs/API.md` + FastAPI `/docs`. |
 | §2.1 | Per-service ERD + Sequence Diagram | **done** | `docs/SERVICES.md` (Mermaid). |
 | §2.1 | Event-Driven Architecture (2+ real systems), Collaboration, Deployment diagrams | **done** | `docs/ARCHITECTURE.md` (cites GFS/HDFS, Amazon S3, Ceph) and exported `.svg`/`.png` images in `docs/diagrams/exports/`. |
 | §3 | Standard JSON success/error envelope | **done** | Verified across all endpoints including 404/422/503. |
-| §4 | Prometheus `/metrics` + Grafana + JSON logs to stdout | **done** | Live-verified in Compose: Prometheus targets `up` (`storage-0` `down` when stopped), Grafana `11.1.0` healthy with provisioned dashboard auto-loaded. |
-| §5.1 | Auth Service (register, login, refresh, verify, hashed pw/refresh) | **done** | `services/auth`, bcrypt + SHA-256 refresh rotation + PyJWT (`6 passed`). |
-| §5.2 | Metadata Service (upload/list/get/download/delete + chunk replica endpoints) | **done** | `services/metadata`, 1 MB chunks, SHA-256, fallback download, owner isolation (`3 passed`). |
-| §5.3 | Storage Node (PUT/GET/DELETE, register, 5 s heartbeat, chaos endpoints) | **done** | `services/storage-node`, SQLite, atomic writes, chaos isolated from probes (`2 passed`). |
-| §5.4 | Node Registry (register, heartbeat, list by status, 15 s failure detector) | **done** | `services/node-registry`, retryable notifications, `SKIP LOCKED` (`3 passed`). |
-| §5.5 | Replication (plan, node-down, tasks, integrity/check) | **done** | `services/replication`, balanced placement, persistent retry worker, `SKIP LOCKED` (`5 passed`). |
-| §7 | CI/CD (8 stages + GHCR + Minikube + smoke test + tag + rollback) | **partial** | `.github/workflows/ci-cd.yml` complete with `simulate_failure` rollback demo; no green run yet because repo has not been pushed to GitHub. |
-| §8 | K8s demos (auto restart, readiness blocking, scaling) | **partial** | Manifests & exact commands in `docs/DEMO.md`; awaiting local Minikube or GitHub runner execution. |
-| §9 | Final demonstration commands & live proof | **partial** | Local 7-process E2E verified end-to-end (`tests/e2e_test.py --local`); Grafana & Minikube live steps await Docker/Minikube installation. |
+| §4 | Prometheus `/metrics` + Grafana + JSON logs to stdout | **done** | Live-verified in both Docker Compose and Minikube (`k8s-demo` Proof 5): all 5 Prometheus scrape jobs `up`, Grafana `11.1.0` healthy with `Prometheus` datasource and `CSE474 Distributed File Storage Overview` auto-provisioned via ConfigMaps. |
+| §5.1 | Auth Service (register, login, refresh, verify, hashed pw/refresh) | **done** | `services/auth`, bcrypt + SHA-256 refresh rotation + PyJWT + fail-fast secrets (`7 passed`). |
+| §5.2 | Metadata Service (upload/list/get/download/delete + chunk replica endpoints) | **done** | `services/metadata`, 1 MB chunks, SHA-256, non-blocking upload (`asyncio.to_thread`), fallback download, owner isolation (`5 passed`). |
+| §5.3 | Storage Node (PUT/GET/DELETE, register, 5 s heartbeat, chaos endpoints) | **done** | `services/storage-node`, SQLite, atomic writes, chaos isolated from probes (`3 passed`). |
+| §5.4 | Node Registry (register, heartbeat, list by status, 15 s failure detector) | **done** | `services/node-registry`, retryable notifications, `SKIP LOCKED` (`4 passed`). |
+| §5.5 | Replication (plan, node-down, tasks, integrity/check) | **done** | `services/replication`, balanced placement, stale `IN_PROGRESS` reclaim, persistent retry worker, `SKIP LOCKED` (`7 passed`). |
+| §7 | CI/CD (8 stages + GHCR + Minikube + smoke test + tag + rollback) | **done** | Green run [`52036675650`](https://github.com/ahmed-yehia511/cse474-distributed-storage/actions/runs/52036675650) (`b4899ea`, 14/14 jobs, tag **`v1.0.6`**) and real verified rollback drill [`52035316419`](https://github.com/ahmed-yehia511/cse474-distributed-storage/actions/runs/52035316419) (`:eb9f775...` → `:0e98759...`). |
+| §8 | K8s demos (auto restart, readiness blocking, scaling) | **done** | Live-proven on GitHub Actions Minikube in `k8s-demo` [`52037553999`](https://github.com/ahmed-yehia511/cse474-distributed-storage/actions/runs/52037553999) (Proofs 1–5 all passed with strict assertions). |
+| §9 | Final demonstration commands & live proof | **done** | Verified across local E2E, Docker Compose, `ci-cd.yml`, and `k8s-demo.yml` (except live Grafana screenshot of metric spikes under load/chaos). |
 
 ---
 
@@ -161,3 +161,24 @@ Environment: Windows 10 Pro 22H2, `kubectl v1.36.1`, `minikube v1.39.0`, Docker 
 - `Microsoft-Hyper-V-All` is `Disabled`; `virtualbox`, `podman`, and `qemu2` are not installed; `kubectl config get-contexts` is empty.
 - All Kubernetes manifests remain **intact** in `k8s/` (Deployments `replicas: 2`, Storage Node StatefulSet `replicas: 3` with PVC per pod, headless + ClusterIP Services, ConfigMaps, Secret examples, Prometheus/Grafana, PostgreSQL StatefulSet) and are deployed & smoke-tested automatically inside the Linux runner in `.github/workflows/ci-cd.yml`.
 - Per project rules, no system setting changes were performed without approval. To run the live Kubernetes demos locally, use Docker Desktop's built-in Kubernetes, Linux `minikube` inside WSL2 `Ubuntu`, or Hyper-V (admin + reboot).
+
+---
+
+## Part D: GitHub Actions Live CI/CD & Minikube Proofs (2026-12-27)
+
+Private repository: https://github.com/ahmed-yehia511/cse474-distributed-storage  
+Release tags: **`v1.0.6`** (`b4899ea`), `v1.0.3` (`0e98759`), `v1.0.1` (`f9b7587`).
+
+- **Final full green CI/CD run (`b4899ea`, no `[skip ci]`):**  
+  https://github.com/ahmed-yehia511/cse474-distributed-storage/actions/runs/52036675650 — **14/14 jobs passed**, tagged **`v1.0.6`**.
+- **Real rollback drill (`simulate_failure=true`, `eb9f775` over `v1.0.3` / `0e98759`):**  
+  https://github.com/ahmed-yehia511/cse474-distributed-storage/actions/runs/52035316419 — `Automatic Rollback on Failure` reverted all 4 Deployments + `statefulset/storage` from `:eb9f7750e5c253351e6e6b4296060636838422ed` → `:0e987597a55f0e08cec39ebdb5798d765baafb23` and passed strict image-tag assertions (`8. Tag Release` skipped).
+- **Final `k8s-demo` run (`b4899ea`, Proofs 1–5):**  
+  https://github.com/ahmed-yehia511/cse474-distributed-storage/actions/runs/52037553999 — **SUCCESS (5/5 proofs passed)**:
+  1. Automatic container restart (`auth` pod killed via `SIGTERM`, `restartCount` `0 -> 1`, `Ready=true`)
+  2. Readiness failure blocks traffic (`postgres=0` emptied `auth` Service endpoints; restoring repopulated them)
+  3. Horizontal scaling (`deployment/metadata` `2 -> 4 -> 2` ready replicas)
+  4. Storage failure & auto re-replication (`storage-2` scaled down & marked `DOWN`, all chunks healed to `storage-0/1`, Download #2 SHA-256 matched, integrity check `6/6` healthy)
+  5. **Prometheus targets & Grafana ConfigMap provisioning:** all 5 scrape jobs `up` (`auth`, `metadata`, `node-registry`, `replication`, `storage-0/1/2`), Grafana `11.1.0` healthy (`database: ok`), datasource `['Prometheus']`, dashboards `['CSE474', 'CSE474 Distributed File Storage Overview']` auto-loaded.
+
+*(Still not captured: live visual Grafana screenshot showing graphs moving under load/chaos, chaos injection inside K8s, and concurrent Postgres `SKIP LOCKED` stress test.)*
