@@ -300,6 +300,11 @@ jobs:
             exit 1
           fi
           echo "Deployment or smoke test failed — rolling back to ${{ steps.prev_release.outputs.prev_tag }}..."
+          echo "=== Image tags BEFORE rollout undo ==="
+          for svc in auth node-registry replication metadata; do
+            echo "deployment/${svc}: $(kubectl -n "${NAMESPACE}" get "deployment/${svc}" -o jsonpath='{.spec.template.spec.containers[*].image}')"
+          done
+          echo "statefulset/storage: $(kubectl -n "${NAMESPACE}" get statefulset/storage -o jsonpath='{.spec.template.spec.containers[*].image}')"
           for svc in auth node-registry replication metadata; do
             echo "--- rollout history before undo: deployment/${svc} ---"
             kubectl -n "${NAMESPACE}" rollout history "deployment/${svc}"
@@ -312,6 +317,11 @@ jobs:
             kubectl -n "${NAMESPACE}" rollout status "deployment/${svc}" --timeout=150s
           done
           kubectl -n "${NAMESPACE}" rollout status statefulset/storage --timeout=180s
+          echo "=== Image tags AFTER rollout undo ==="
+          for svc in auth node-registry replication metadata; do
+            echo "deployment/${svc}: $(kubectl -n "${NAMESPACE}" get "deployment/${svc}" -o jsonpath='{.spec.template.spec.containers[*].image}')"
+          done
+          echo "statefulset/storage: $(kubectl -n "${NAMESPACE}" get statefulset/storage -o jsonpath='{.spec.template.spec.containers[*].image}')"
           echo "=== Verified rollback state ==="
           kubectl -n "${NAMESPACE}" get deployments,statefulsets -o wide
           kubectl -n "${NAMESPACE}" get pods -o wide

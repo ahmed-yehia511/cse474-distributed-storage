@@ -1,0 +1,404 @@
+name: CSE474 Kubernetes Live Demo
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag in GHCR to deploy (defaults to latest)"
+        required: false
+        default: "latest"
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: cse474-dfs
+  NAMESPACE: cse474-dfs
+
+jobs:
+  k8s-proofs:
+    name: Kubernetes Live Proofs (Minikube)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start Minikube
+        uses: medyagh/setup-minikube@latest
+        with:
+          kubernetes-version: stable
+          memory: 4096
+          cpus: 2
+
+      - name: Deploy full stack to Minikube
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_TAG: ${{ inputs.image_tag || 'latest' }}
+        run: |
+          set -euo pipefail
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          INT_TOK="demo-service-$(date +%s)"
+          JWT_SEC="demo-jwt-secret-$(date +%s)-padding-to-32-bytes"
+          PG_PASS="demo-pg-$(date +%s)"
+          AUTH_PASS="demo-auth-$(date +%s)"
+          META_PASS="demo-meta-$(date +%s)"
+          REG_PASS="demo-reg-$(date +%s)"
+          REP_PASS="demo-rep-$(date +%s)"
+          GRAF_PASS="demo-graf-$(date +%s)"
+
+          echo "INT_TOK=${INT_TOK}" >> "$GITHUB_ENV"
+
+          kubectl apply -f k8s/namespace.yaml
+
+          kubectl -n "${NAMESPACE}" create secret docker-registry ghcr-pull-secret \
+            --docker-server=ghcr.io \
+            --docker-username="${GHCR_ACTOR}" \
+            --docker-password="${GHCR_TOKEN}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n "${NAMESPACE}" patch serviceaccount default \
+            -p '{"imagePullSecrets":[{"name":"ghcr-pull-secret"}]}'
+
+          kubectl -n "${NAMESPACE}" create secret generic postgres-secret \
+            --from-literal=POSTGRES_PASSWORD="${PG_PASS}" \
+            --from-literal=AUTH_DB_PASSWORD="${AUTH_PASS}" \
+            --from-literal=METADATA_DB_PASSWORD="${META_PASS}" \
+            --from-literal=REGISTRY_DB_PASSWORD="${REG_PASS}" \
+            --from-literal=REPLICATION_DB_PASSWORD="${REP_PASS}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic auth-secret \
+            --from-literal=DATABASE_URL="postgresql+psycopg2://auth_user:${AUTH_PASS}@postgres:5432/auth_db" \
+            --from-literal=JWT_SECRET="${JWT_SEC}" \
+            --from-literal=INTERNAL_SERVICE_TOKEN="${INT_TOK}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic metadata-secret \
+            --from-literal=DATABASE_URL="postgresql+psycopg2://metadata_user:${META_PASS}@postgres:5432/metadata_db" \
+            --from-literal=INTERNAL_SERVICE_TOKEN="${INT_TOK}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic node-registry-secret \
+            --from-literal=DATABASE_URL="postgresql+psycopg2://registry_user:${REG_PASS}@postgres:5432/registry_db" \
+            --from-literal=INTERNAL_SERVICE_TOKEN="${INT_TOK}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic replication-secret \
+            --from-literal=DATABASE_URL="postgresql+psycopg2://replication_user:${REP_PASS}@postgres:5432/replication_db" \
+            --from-literal=INTERNAL_SERVICE_TOKEN="${INT_TOK}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic storage-node-secret \
+            --from-literal=INTERNAL_SERVICE_TOKEN="${INT_TOK}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n "${NAMESPACE}" create secret generic grafana-secret \
+            --from-literal=GF_SECURITY_ADMIN_PASSWORD="${GRAF_PASS}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl apply -f k8s/postgres/configmap.yaml
+          kubectl apply -f k8s/postgres/deployment.yaml
+          kubectl -n "${NAMESPACE}" rollout status statefulset/postgres --timeout=120s
+
+          for svc in auth node-registry replication metadata; do
+            kubectl apply -f "k8s/${svc}/configmap.yaml"
+            sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${IMAGE_TAG}|g" \
+              "k8s/${svc}/deployment.yaml" | kubectl apply -f -
+            kubectl apply -f "k8s/${svc}/service.yaml"
+          done
+
+          kubectl apply -f k8s/storage-node/configmap.yaml
+          kubectl apply -f k8s/storage-node/service-headless.yaml
+          kubectl apply -f k8s/storage-node/service.yaml
+          sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${IMAGE_TAG}|g" \
+            k8s/storage-node/statefulset.yaml | kubectl apply -f -
+
+          for svc in auth node-registry replication metadata; do
+            kubectl -n "${NAMESPACE}" rollout status "deployment/${svc}" --timeout=150s
+          done
+          kubectl -n "${NAMESPACE}" rollout status statefulset/storage --timeout=180s
+
+          echo "=== Initial cluster state ==="
+          kubectl -n "${NAMESPACE}" get deployments,statefulsets,pods,pvc,svc -o wide
+
+      - name: "Proof 1: Automatic container restart"
+        run: |
+          set -euo pipefail
+          POD=$(kubectl -n "${NAMESPACE}" get pods -l app=auth -o jsonpath='{.items[0].metadata.name}')
+          BEFORE_RESTARTS=$(kubectl -n "${NAMESPACE}" get pod "${POD}" -o jsonpath='{.status.containerStatuses[0].restartCount}')
+          echo "Target pod: ${POD} | restartCount BEFORE kill: ${BEFORE_RESTARTS}"
+
+          kubectl -n "${NAMESPACE}" exec "${POD}" -- python -c "import os, signal; os.kill(1, signal.SIGTERM)"
+
+          RECOVERED=0
+          for i in $(seq 1 36); do
+            CUR_RESTARTS=$(kubectl -n "${NAMESPACE}" get pod "${POD}" -o jsonpath='{.status.containerStatuses[0].restartCount}')
+            READY=$(kubectl -n "${NAMESPACE}" get pod "${POD}" -o jsonpath='{.status.containerStatuses[0].ready}')
+            echo "  [attempt ${i}] pod=${POD} restartCount=${CUR_RESTARTS} ready=${READY}"
+            if [ "${CUR_RESTARTS}" -gt "${BEFORE_RESTARTS}" ] && [ "${READY}" = "true" ]; then
+              RECOVERED=1
+              break
+            fi
+            sleep 3
+          done
+
+          kubectl -n "${NAMESPACE}" get pods -l app=auth -o wide
+          if [ "${RECOVERED}" -ne 1 ]; then
+            echo "FAIL: Pod ${POD} did not automatically restart and become Ready!"
+            exit 1
+          fi
+          echo "PASS: Automatic restart verified (${POD}: ${BEFORE_RESTARTS} -> ${CUR_RESTARTS}, Ready=true)."
+
+      - name: "Proof 2: Readiness failure blocks traffic"
+        run: |
+          set -euo pipefail
+          echo "=== Endpoints BEFORE stopping postgres ==="
+          kubectl -n "${NAMESPACE}" get endpoints auth -o wide
+          BEFORE_EPS=$(kubectl -n "${NAMESPACE}" get endpoints auth -o jsonpath='{.subsets[*].addresses[*].ip}')
+          if [ -z "${BEFORE_EPS}" ]; then
+            echo "FAIL: Expected auth endpoints to have ready IPs before test!"
+            exit 1
+          fi
+          echo "Ready endpoint IPs BEFORE: ${BEFORE_EPS}"
+
+          echo "Scaling postgres StatefulSet to 0 to trigger /ready=503..."
+          kubectl -n "${NAMESPACE}" scale statefulset/postgres --replicas=0
+
+          BLOCKED=0
+          for i in $(seq 1 30); do
+            READY_EPS=$(kubectl -n "${NAMESPACE}" get endpoints auth -o jsonpath='{.subsets[*].addresses[*].ip}')
+            NOT_READY_EPS=$(kubectl -n "${NAMESPACE}" get endpoints auth -o jsonpath='{.subsets[*].notReadyAddresses[*].ip}')
+            echo "  [attempt ${i}] readyIPs='${READY_EPS}' notReadyIPs='${NOT_READY_EPS}'"
+            if [ -z "${READY_EPS}" ]; then
+              BLOCKED=1
+              break
+            fi
+            sleep 3
+          done
+
+          echo "=== Endpoints & Pods DURING readiness failure ==="
+          kubectl -n "${NAMESPACE}" get endpoints auth -o wide
+          kubectl -n "${NAMESPACE}" get pods -l app=auth -o wide
+          if [ "${BLOCKED}" -ne 1 ]; then
+            echo "FAIL: auth endpoints still had ready IPs after postgres went down!"
+            exit 1
+          fi
+          echo "PASS: Readiness failure removed all auth pod IPs from Service endpoints."
+
+          echo "Restoring postgres StatefulSet to 1..."
+          kubectl -n "${NAMESPACE}" scale statefulset/postgres --replicas=1
+          kubectl -n "${NAMESPACE}" rollout status statefulset/postgres --timeout=120s
+          kubectl -n "${NAMESPACE}" rollout status deployment/auth --timeout=150s
+          kubectl -n "${NAMESPACE}" rollout status deployment/metadata --timeout=150s
+          kubectl -n "${NAMESPACE}" rollout status deployment/node-registry --timeout=150s
+          kubectl -n "${NAMESPACE}" rollout status deployment/replication --timeout=150s
+
+          AFTER_EPS=$(kubectl -n "${NAMESPACE}" get endpoints auth -o jsonpath='{.subsets[*].addresses[*].ip}')
+          echo "=== Endpoints AFTER postgres restored ==="
+          kubectl -n "${NAMESPACE}" get endpoints auth -o wide
+          if [ -z "${AFTER_EPS}" ]; then
+            echo "FAIL: auth endpoints did not recover after postgres came back!"
+            exit 1
+          fi
+          echo "PASS: Traffic unblocked after readiness recovered (${AFTER_EPS})."
+
+      - name: "Proof 3: Horizontal scaling up and down"
+        run: |
+          set -euo pipefail
+          echo "Scaling deployment/metadata UP to 4 replicas..."
+          kubectl -n "${NAMESPACE}" scale deployment/metadata --replicas=4
+          kubectl -n "${NAMESPACE}" rollout status deployment/metadata --timeout=150s
+          UP_READY=$(kubectl -n "${NAMESPACE}" get deployment/metadata -o jsonpath='{.status.readyReplicas}')
+          kubectl -n "${NAMESPACE}" get pods -l app=metadata -o wide
+          if [ "${UP_READY}" != "4" ]; then
+            echo "FAIL: Expected 4 ready metadata replicas, got '${UP_READY}'"
+            exit 1
+          fi
+          echo "PASS: Scaled metadata UP to 4 ready replicas."
+
+          echo "Scaling deployment/metadata DOWN to 2 replicas..."
+          kubectl -n "${NAMESPACE}" scale deployment/metadata --replicas=2
+          kubectl -n "${NAMESPACE}" rollout status deployment/metadata --timeout=150s
+
+          DOWN_OK=0
+          for i in $(seq 1 20); do
+            POD_COUNT=$(kubectl -n "${NAMESPACE}" get pods -l app=metadata --no-headers | wc -l | tr -d ' ')
+            DOWN_READY=$(kubectl -n "${NAMESPACE}" get deployment/metadata -o jsonpath='{.status.readyReplicas}')
+            echo "  [attempt ${i}] pod_count=${POD_COUNT} ready=${DOWN_READY}"
+            if [ "${POD_COUNT}" = "2" ] && [ "${DOWN_READY}" = "2" ]; then
+              DOWN_OK=1
+              break
+            fi
+            sleep 3
+          done
+          kubectl -n "${NAMESPACE}" get pods -l app=metadata -o wide
+          if [ "${DOWN_OK}" -ne 1 ]; then
+            echo "FAIL: Expected exactly 2 metadata pods and 2 ready replicas after scale-down!"
+            exit 1
+          fi
+          echo "PASS: Scaled metadata DOWN to 2 ready replicas."
+
+      - name: "Proof 4: Storage node failure -> auto re-replication & SHA-256 verification"
+        run: |
+          set -euo pipefail
+          kubectl -n "${NAMESPACE}" port-forward svc/auth 8001:8001 >/tmp/pf-auth.log 2>&1 &
+          PF1=$!
+          kubectl -n "${NAMESPACE}" port-forward svc/metadata 8002:8002 >/tmp/pf-meta.log 2>&1 &
+          PF2=$!
+          kubectl -n "${NAMESPACE}" port-forward svc/node-registry 8003:8003 >/tmp/pf-reg.log 2>&1 &
+          PF3=$!
+          kubectl -n "${NAMESPACE}" port-forward svc/replication 8004:8004 >/tmp/pf-rep.log 2>&1 &
+          PF4=$!
+          trap 'for p in $PF1 $PF2 $PF3 $PF4; do if kill -0 "$p" 2>/dev/null; then kill "$p"; fi; done' EXIT
+          sleep 4
+
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          import time
+          import urllib.request
+          import urllib.error
+          import uuid
+
+          TOKEN = os.environ["INT_TOK"]
+          NS = os.environ["NAMESPACE"]
+          SVC_HEADERS = {"X-Service-Token": TOKEN}
+
+          def req_json(method, url, body=None, headers=None, timeout=20):
+              hdrs = dict(headers or {})
+              data = None
+              if body is not None:
+                  data = json.dumps(body).encode("utf-8")
+                  hdrs["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+              with urllib.request.urlopen(req, timeout=timeout) as r:
+                  return json.loads(r.read().decode("utf-8"))
+
+          def upload_multipart(url, filename, payload, headers):
+              boundary = f"----cse474-{uuid.uuid4().hex}"
+              parts = [
+                  f"--{boundary}\r\n".encode(),
+                  f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode(),
+                  b"Content-Type: application/octet-stream\r\n\r\n",
+                  payload,
+                  f"\r\n--{boundary}--\r\n".encode(),
+              ]
+              body = b"".join(parts)
+              hdrs = dict(headers)
+              hdrs["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+              req = urllib.request.Request(url, data=body, headers=hdrs, method="POST")
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  return json.loads(r.read().decode("utf-8"))
+
+          def download_bytes(url, headers):
+              req = urllib.request.Request(url, headers=headers, method="GET")
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  return r.read()
+
+          # 1) Wait for all 3 storage nodes to be UP in registry
+          deadline = time.time() + 45
+          while time.time() < deadline:
+              res = req_json("GET", "http://127.0.0.1:8003/nodes?status=UP", headers=SVC_HEADERS)
+              up_nodes = sorted(n["name"] for n in res["data"]["nodes"])
+              if up_nodes == ["storage-0", "storage-1", "storage-2"]:
+                  break
+              time.sleep(2)
+          else:
+              raise AssertionError(f"Expected 3 UP storage nodes, got {up_nodes}")
+          print("UP nodes before failure:", up_nodes)
+
+          # 2) Register user
+          reg = req_json(
+              "POST",
+              "http://127.0.0.1:8001/auth/register",
+              body={
+                  "name": "K8s Demo",
+                  "email": f"k8s-demo-{int(time.time())}@mail.com",
+                  "password": "StrongPassword123",
+              },
+          )
+          jwt_token = reg["data"]["token"]
+          uh = {"Authorization": f"Bearer {jwt_token}"}
+
+          # 3) Upload 3 MB files until storage-2 holds at least one chunk
+          victim = "storage-2"
+          chosen = None
+          for attempt in range(1, 6):
+              payload = os.urandom(3 * 1024 * 1024)
+              expected_sha = hashlib.sha256(payload).hexdigest()
+              up = upload_multipart("http://127.0.0.1:8002/files", f"demo-{attempt}.bin", payload, uh)
+              assert up["data"]["status"] == "AVAILABLE", up
+              fid = up["data"]["file_id"]
+              meta = req_json("GET", f"http://127.0.0.1:8002/files/{fid}", headers=uh)["data"]
+              dist = {c["chunk_id"]: c["replicas"] for c in meta["chunks"]}
+              print(f"Uploaded file_id={fid} initial distribution:", dist)
+              if any(victim in reps for reps in dist.values()):
+                  chosen = (fid, payload, expected_sha, meta)
+                  break
+          assert chosen is not None, f"Could not place any chunk on {victim}"
+          fid, payload, expected_sha, meta_before = chosen
+
+          dl1 = download_bytes(f"http://127.0.0.1:8002/files/{fid}/download", uh)
+          sha1 = hashlib.sha256(dl1).hexdigest()
+          assert sha1 == expected_sha, f"Download #1 SHA mismatch: {sha1} != {expected_sha}"
+          print(f"Download #1 SHA-256 verified: {sha1}")
+
+          # 4) Scale StatefulSet down 3 -> 2 so storage-2 stays down past 15s detector timeout
+          print(f"Scaling statefulset/storage to 2 to take {victim} DOWN...")
+          subprocess.check_call(["kubectl", "-n", NS, "scale", "statefulset/storage", "--replicas=2"])
+          subprocess.check_call(["kubectl", "-n", NS, "rollout", "status", "statefulset/storage", "--timeout=90s"])
+          subprocess.check_call(["kubectl", "-n", NS, "get", "pods", "-l", "app=storage-node", "-o", "wide"])
+
+          # 5) Wait for Node Registry to mark storage-2 DOWN
+          deadline = time.time() + 60
+          down_seen = False
+          while time.time() < deadline:
+              down_res = req_json("GET", "http://127.0.0.1:8003/nodes?status=DOWN", headers=SVC_HEADERS)
+              down_names = [n["name"] for n in down_res["data"]["nodes"]]
+              if victim in down_names:
+                  down_seen = True
+                  print(f"Node Registry marked {victim} DOWN! (all DOWN: {down_names})")
+                  break
+              time.sleep(2)
+          assert down_seen, f"Node Registry never marked {victim} DOWN within 60s"
+
+          # 6) Wait for Replication to heal every chunk back to 2 healthy copies without storage-2
+          deadline = time.time() + 60
+          healed = False
+          while time.time() < deadline:
+              meta_after = req_json("GET", f"http://127.0.0.1:8002/files/{fid}", headers=uh)["data"]
+              dist_after = {c["chunk_id"]: c["replicas"] for c in meta_after["chunks"]}
+              if all(len(r) == 2 and victim not in r for r in dist_after.values()):
+                  healed = True
+                  break
+              time.sleep(2)
+          assert healed, f"Chunks did not re-replicate in time: {dist_after}"
+          print(f"PASS: Re-replicated distribution (without {victim}):", dist_after)
+
+          tasks = req_json("GET", "http://127.0.0.1:8004/replication/tasks", headers=SVC_HEADERS)["data"]["tasks"]
+          print("Replication tasks:", [(t["id"], t["chunk_id"], t["source_node"], "->", t["target_node"], t["status"], f"attempts={t['attempts']}") for t in tasks[:10]])
+
+          # 7) Download after failure and verify exact SHA-256
+          dl2 = download_bytes(f"http://127.0.0.1:8002/files/{fid}/download", uh)
+          sha2 = hashlib.sha256(dl2).hexdigest()
+          assert sha2 == expected_sha, f"Download #2 SHA mismatch: {sha2} != {expected_sha}"
+          print(f"PASS: Download #2 SHA-256 verified: {sha2}")
+
+          # 8) Run integrity check
+          ic = req_json("POST", "http://127.0.0.1:8004/integrity/check", body={"auto_repair": False}, headers=SVC_HEADERS)["data"]
+          print("Integrity check result:", ic)
+          assert ic["under_replicated_chunks"] == 0, ic
+          assert ic["corrupt_replicas"] == 0, ic
+          assert ic["missing_replicas"] == 0, ic
+
+          # 9) Restore storage StatefulSet to 3
+          subprocess.check_call(["kubectl", "-n", NS, "scale", "statefulset/storage", "--replicas=3"])
+          subprocess.check_call(["kubectl", "-n", NS, "rollout", "status", "statefulset/storage", "--timeout=120s"])
+          subprocess.check_call(["kubectl", "-n", NS, "get", "pods", "-l", "app=storage-node", "-o", "wide"])
+          print("PASS: All K8s storage failure & re-replication assertions succeeded!")
+          PY

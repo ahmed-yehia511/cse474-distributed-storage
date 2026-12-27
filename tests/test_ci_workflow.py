@@ -71,3 +71,5 @@ def test_ci_cd_configures_ghcr_image_pull_secret():
     assert "imagePullSecrets" in deploy_section
     assert "deploy.cse474.io/revision" in deploy_section
     assert "rollout history" in deploy_section
+    assert "Image tags BEFORE rollout undo" in deploy_section
+    assert "Image tags AFTER rollout undo" in deploy_section
