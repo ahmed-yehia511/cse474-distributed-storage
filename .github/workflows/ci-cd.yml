@@ -213,13 +213,16 @@ jobs:
         run: |
           set -euo pipefail
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          PREV_TAG="${{ steps.prev_release.outputs.prev_tag }}"
           PREV_SHA="${{ steps.prev_release.outputs.prev_sha }}"
-          echo "Deploying previous release images (${PREV_SHA}) as rollback baseline..."
+          echo "Deploying previous release images (${PREV_TAG} / ${PREV_SHA}) as rollback baseline..."
 
           for svc in auth node-registry replication metadata; do
             kubectl apply -f "k8s/${svc}/configmap.yaml"
             sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${PREV_SHA}|g" \
               "k8s/${svc}/deployment.yaml" | kubectl apply -f -
+            kubectl -n "${NAMESPACE}" patch "deployment/${svc}" --type='merge' \
+              -p "{\"metadata\":{\"annotations\":{\"kubernetes.io/change-cause\":\"baseline ${PREV_TAG} (${PREV_SHA})\"}},\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"deploy.cse474.io/revision\":\"baseline-${PREV_TAG}\"}}}}}"
             kubectl apply -f "k8s/${svc}/service.yaml"
           done
 
@@ -228,6 +231,8 @@ jobs:
           kubectl apply -f k8s/storage-node/service.yaml
           sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${PREV_SHA}|g" \
             k8s/storage-node/statefulset.yaml | kubectl apply -f -
+          kubectl -n "${NAMESPACE}" patch statefulset/storage --type='merge' \
+            -p "{\"metadata\":{\"annotations\":{\"kubernetes.io/change-cause\":\"baseline ${PREV_TAG} (${PREV_SHA})\"}},\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"deploy.cse474.io/revision\":\"baseline-${PREV_TAG}\"}}}}}"
 
           for svc in auth node-registry replication metadata; do
             kubectl -n "${NAMESPACE}" rollout status "deployment/${svc}" --timeout=150s
@@ -241,13 +246,15 @@ jobs:
           if [ "${{ steps.prev_release.outputs.has_prev }}" != "true" ]; then
             echo "First run (no previous release tag): deploying ${{ github.sha }} as initial revision."
           else
-            echo "Upgrading from ${{ steps.prev_release.outputs.prev_sha }} to ${{ github.sha }}..."
+            echo "Upgrading from ${{ steps.prev_release.outputs.prev_sha }} to ${{ github.sha }} (run ${{ github.run_id }})..."
           fi
 
           for svc in auth node-registry replication metadata; do
             kubectl apply -f "k8s/${svc}/configmap.yaml"
             sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${{ github.sha }}|g" \
               "k8s/${svc}/deployment.yaml" | kubectl apply -f -
+            kubectl -n "${NAMESPACE}" patch "deployment/${svc}" --type='merge' \
+              -p "{\"metadata\":{\"annotations\":{\"kubernetes.io/change-cause\":\"deploy ${{ github.sha }} (run ${{ github.run_id }})\"}},\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"deploy.cse474.io/revision\":\"run-${{ github.run_id }}\"}}}}}"
             kubectl apply -f "k8s/${svc}/service.yaml"
           done
 
@@ -256,6 +263,8 @@ jobs:
           kubectl apply -f k8s/storage-node/service.yaml
           sed "s|ghcr.io/ahmed-yehia511/|ghcr.io/${OWNER}/|g; s|:latest|:${{ github.sha }}|g" \
             k8s/storage-node/statefulset.yaml | kubectl apply -f -
+          kubectl -n "${NAMESPACE}" patch statefulset/storage --type='merge' \
+            -p "{\"metadata\":{\"annotations\":{\"kubernetes.io/change-cause\":\"deploy ${{ github.sha }} (run ${{ github.run_id }})\"}},\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"deploy.cse474.io/revision\":\"run-${{ github.run_id }}\"}}}}}"
 
           for svc in auth node-registry replication metadata; do
             kubectl -n "${NAMESPACE}" rollout status "deployment/${svc}" --timeout=150s
@@ -292,13 +301,19 @@ jobs:
           fi
           echo "Deployment or smoke test failed — rolling back to ${{ steps.prev_release.outputs.prev_tag }}..."
           for svc in auth node-registry replication metadata; do
+            echo "--- rollout history before undo: deployment/${svc} ---"
+            kubectl -n "${NAMESPACE}" rollout history "deployment/${svc}"
             kubectl -n "${NAMESPACE}" rollout undo "deployment/${svc}"
           done
+          echo "--- rollout history before undo: statefulset/storage ---"
+          kubectl -n "${NAMESPACE}" rollout history statefulset/storage
           kubectl -n "${NAMESPACE}" rollout undo statefulset/storage
           for svc in auth node-registry replication metadata; do
             kubectl -n "${NAMESPACE}" rollout status "deployment/${svc}" --timeout=150s
           done
           kubectl -n "${NAMESPACE}" rollout status statefulset/storage --timeout=180s
+          echo "=== Verified rollback state ==="
+          kubectl -n "${NAMESPACE}" get deployments,statefulsets -o wide
           kubectl -n "${NAMESPACE}" get pods -o wide
 
   # Stage 8: Tag Release

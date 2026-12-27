@@ -69,3 +69,5 @@ def test_ci_cd_configures_ghcr_image_pull_secret():
     assert "GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}" in deploy_section
     assert "patch serviceaccount default" in deploy_section
     assert "imagePullSecrets" in deploy_section
+    assert "deploy.cse474.io/revision" in deploy_section
+    assert "rollout history" in deploy_section
