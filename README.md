@@ -45,7 +45,6 @@ Copy-Item .env.example .env
 # Edit .env with strong random passwords/secrets (never commit .env!)
 docker compose up --build -d
 docker compose ps
-# Run E2E against Compose URLs? See docs/DEMO.md
 docker compose down
 ```
 
@@ -66,4 +65,3 @@ kubectl -n cse474-dfs get pods -o wide
 - [API Reference](docs/API.md)
 - [System Architecture, Collaboration & Deployment Diagrams](docs/ARCHITECTURE.md)
 - [Per-Service ERDs & Sequence Diagrams](docs/SERVICES.md)
-- [Demo Script & Spec Audit](docs/DEMO.md)
